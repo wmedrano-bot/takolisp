@@ -99,7 +99,7 @@ impl BytecodeFunction {
 #[derive(Clone, Debug)]
 pub struct ClosureFunction {
     pub(crate) bytecode: Shared<BytecodeFunction>,
-    pub(crate) upvalues: Shared<[SharedMut<Upvalue>]>,
+    pub(crate) upvalues: Box<[SharedMut<Upvalue>]>,
 }
 
 impl ClosureFunction {
@@ -129,7 +129,7 @@ impl ClosureFunction {
                     })
                 }
             })
-            .collect::<Result<Shared<[_]>, VmErrorKind>>()?;
+            .collect::<Result<Box<[_]>, VmErrorKind>>()?;
         Ok(ClosureFunction { bytecode, upvalues })
     }
 }

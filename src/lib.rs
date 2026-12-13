@@ -62,7 +62,7 @@ struct CallFrame {
     instructions: Shared<[Instruction]>,
     instruction_idx: usize,
     stack_start: usize,
-    upvalues: Shared<[SharedMut<Upvalue>]>,
+    upvalues: Box<[SharedMut<Upvalue>]>,
     open_upvalues: OpenUpvalues,
     func_val: Val,
 }
@@ -107,7 +107,7 @@ impl Vm {
             instructions,
             instruction_idx: 0,
             stack_start: 0,
-            upvalues: Shared::default(),
+            upvalues: Box::default(),
             open_upvalues: OpenUpvalues::default(),
             func_val,
         });
@@ -174,7 +174,7 @@ impl Vm {
             instructions: bytecode.instructions().clone(),
             instruction_idx: 0,
             stack_start: 0,
-            upvalues: Shared::default(),
+            upvalues: Box::default(),
             open_upvalues: OpenUpvalues::default(),
             func_val: Val::BytecodeFunction(bytecode),
         });
@@ -386,7 +386,7 @@ impl Vm {
                         instructions: bytecode.instructions().clone(),
                         instruction_idx: 0,
                         stack_start,
-                        upvalues: Shared::default(),
+                        upvalues: Box::default(),
                         open_upvalues: OpenUpvalues::default(),
                         func_val,
                     };
@@ -445,7 +445,7 @@ impl Vm {
                         instructions: Shared::default(),
                         instruction_idx: 0,
                         stack_start,
-                        upvalues: Shared::default(),
+                        upvalues: Box::default(),
                         open_upvalues: OpenUpvalues::default(),
                         func_val,
                     });
@@ -458,7 +458,7 @@ impl Vm {
                 });
             }
             Val::BytecodeFunction(bytecode_function) => {
-                let upvalues = Shared::default();
+                let upvalues = Box::default();
                 (bytecode_function, upvalues)
             }
             Val::ClosureFunction(closure_function) => {
