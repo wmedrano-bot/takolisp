@@ -2,6 +2,7 @@ use annotate_snippets::{AnnotationKind, Level, Renderer, Snippet};
 use smol_str::SmolStr;
 
 use crate::{
+    Vm,
     compiler::CompilerError,
     val::{BorrowError, BorrowMutError, Symbol, Val},
 };
@@ -10,6 +11,40 @@ use crate::{
 pub struct VmError {
     pub kind: VmErrorKind,
     pub stack_trace: StackTrace,
+}
+
+impl VmError {
+    pub fn formatted<'a>(&'a self, vm: &'a Vm) -> FormattedVmError<'a> {
+        FormattedVmError { err: self, vm }
+    }
+
+    fn fmt_with(&self, f: &mut std::fmt::Formatter<'_>, vm: Option<&Vm>) -> std::fmt::Result {
+        self.kind.fmt_with(f, vm)?;
+        if !self.stack_trace.is_empty() {
+            f.write_str("\n")?;
+            self.stack_trace.fmt_with(f, vm)?;
+        }
+        Ok(())
+    }
+}
+
+/// Formats a [`VmError`] using context from a [`Vm`].
+#[derive(Clone, Copy)]
+pub struct FormattedVmError<'a> {
+    err: &'a VmError,
+    vm: &'a Vm,
+}
+
+impl std::fmt::Display for FormattedVmError<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.err.fmt_with(f, Some(self.vm))
+    }
+}
+
+impl std::fmt::Debug for FormattedVmError<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -29,18 +64,23 @@ impl StackTrace {
     pub fn is_empty(&self) -> bool {
         self.frames.is_empty()
     }
-}
 
-impl std::fmt::Display for StackTrace {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt_with(&self, f: &mut std::fmt::Formatter<'_>, vm: Option<&Vm>) -> std::fmt::Result {
         if self.frames.is_empty() {
             return Ok(());
         }
         f.write_str("stack trace:")?;
         for (idx, frame) in self.frames.iter().enumerate() {
-            write!(f, "\n  {idx}: {frame}")?;
+            write!(f, "\n  {idx}: ")?;
+            frame.fmt_with(f, vm)?;
         }
         Ok(())
+    }
+}
+
+impl std::fmt::Display for StackTrace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.fmt_with(f, None)
     }
 }
 
@@ -57,14 +97,19 @@ impl StackFrame {
             _ => None,
         }
     }
+
+    fn fmt_with(&self, f: &mut std::fmt::Formatter<'_>, vm: Option<&Vm>) -> std::fmt::Result {
+        self.func.fmt_display(f, vm)?;
+        if let Some(module) = self.module() {
+            write!(f, " ({module})")?;
+        }
+        Ok(())
+    }
 }
 
 impl std::fmt::Display for StackFrame {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.module() {
-            Some(module) => write!(f, "{} ({module})", self.func),
-            None => self.func.fmt(f),
-        }
+        self.fmt_with(f, None)
     }
 }
 
@@ -79,11 +124,7 @@ impl From<VmErrorKind> for VmError {
 
 impl std::fmt::Display for VmError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.kind.fmt(f)?;
-        if !self.stack_trace.is_empty() {
-            write!(f, "\n{}", self.stack_trace)?;
-        }
-        Ok(())
+        self.fmt_with(f, None)
     }
 }
 
@@ -145,12 +186,15 @@ pub enum VmErrorKind {
     NotImplemented(&'static str),
 }
 
-impl std::fmt::Display for VmErrorKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl VmErrorKind {
+    fn fmt_with(&self, f: &mut std::fmt::Formatter<'_>, vm: Option<&Vm>) -> std::fmt::Result {
         match self {
             VmErrorKind::StackUnderflow => f.write_str("stack underflow"),
             VmErrorKind::StackOverflow => f.write_str("stack overflow"),
-            VmErrorKind::NotCallable(val) => write!(f, "value is not callable: {val}"),
+            VmErrorKind::NotCallable(val) => {
+                f.write_str("value is not callable: ")?;
+                val.fmt_display(f, vm)
+            }
             VmErrorKind::MissingArgument => f.write_str("missing argument"),
             VmErrorKind::TooManyArguments => f.write_str("too many arguments"),
             VmErrorKind::ArityMismatch {
@@ -163,7 +207,8 @@ impl std::fmt::Display for VmErrorKind {
                 } else {
                     "arguments"
                 };
-                write!(f, "{func}: expected {expected} {noun}, got {actual}")
+                func.fmt_display(f, vm)?;
+                write!(f, ": expected {expected} {noun}, got {actual}")
             }
             VmErrorKind::IntegerOverflow => f.write_str("integer overflow"),
             VmErrorKind::DivisionByZero => f.write_str("division by zero"),
@@ -171,11 +216,13 @@ impl std::fmt::Display for VmErrorKind {
                 write!(f, "index {index} out of bounds for length {len}")
             }
             VmErrorKind::InvalidValue { expected, actual } => {
-                write!(f, "invalid value: expected {expected}, got {actual}")
+                write!(f, "invalid value: expected {expected}, got ")?;
+                actual.fmt_display(f, vm)
             }
             VmErrorKind::BorrowConflict => f.write_str("value is already borrowed"),
             VmErrorKind::InvalidType { expected, actual } => {
-                write!(f, "invalid type: expected {expected}, got {actual}")
+                write!(f, "invalid type: expected {expected}, got ")?;
+                actual.fmt_display(f, vm)
             }
             VmErrorKind::ModuleNotFound(id) => write!(f, "module not found: {id}"),
             VmErrorKind::ImportNotFound { module, alias } => {
@@ -202,10 +249,17 @@ impl std::fmt::Display for VmErrorKind {
                 write!(f, "circular import of {}", path.display())
             }
             VmErrorKind::ModuleLoadError { path, error } => {
-                write!(f, "failed to load {}: {error}", path.display())
+                write!(f, "failed to load {}: ", path.display())?;
+                error.fmt_with(f, vm)
             }
             VmErrorKind::NotImplemented(what) => write!(f, "not implemented: {what}"),
         }
+    }
+}
+
+impl std::fmt::Display for VmErrorKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.fmt_with(f, None)
     }
 }
 
@@ -312,7 +366,7 @@ pub(crate) use assert_vm_err;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::val::function::BytecodeFunctionBuilder;
+    use crate::{Vm, val::function::BytecodeFunctionBuilder};
 
     #[test]
     fn arity_mismatch_is_readable() {
@@ -381,7 +435,7 @@ mod tests {
 
     #[test]
     fn parse_error_displays_source_line_and_caret() {
-        let mut vm = crate::Vm::new();
+        let mut vm = Vm::new();
 
         let err = vm.eval_str("(define m.x 1)").unwrap_err();
         assert_eq!(
@@ -441,7 +495,7 @@ mod tests {
 
     #[test]
     fn vm_error_displays_rust_style_stack_trace() {
-        let mut vm = crate::Vm::new();
+        let mut vm = Vm::new();
         let math_mod = crate::ModuleId::file("lib/math.tl");
         vm.eval_str_in(math_mod.clone(), "(define (boom) (/ 1 0))")
             .unwrap();
@@ -466,24 +520,23 @@ mod tests {
             )
             .unwrap_err();
 
-        assert_eq!(
-            err.to_string(),
-            concat!(
-                "division by zero\n",
-                "stack trace:\n",
-                "  0: #<native-fn />\n",
-                "  1: #<fn boom> (lib/math.tl)\n",
-                "  2: #<fn* call> (user)\n",
-                "  3: #<fn> (user)\n",
-                "  4: #<fn outer> (user)\n",
-                "  5: #<fn> (user)",
-            )
+        let expected = concat!(
+            "division by zero\n",
+            "stack trace:\n",
+            "  0: #<native-fn />\n",
+            "  1: #<fn boom> (lib/math.tl)\n",
+            "  2: #<fn* call> (user)\n",
+            "  3: #<fn> (user)\n",
+            "  4: #<fn outer> (user)\n",
+            "  5: #<fn> (user)",
         );
+        assert_eq!(err.to_string(), expected);
+        assert_eq!(err.formatted(&vm).to_string(), expected);
     }
 
     #[test]
     fn stack_trace_display_handles_empty_and_moduleless_frames() {
-        fn noop(_: &[Val]) -> Result<Val, VmErrorKind> {
+        fn noop(_: &Vm, _: &[Val]) -> Result<Val, VmErrorKind> {
             Ok(Val::Nil)
         }
         static NATIVE: crate::val::function::NativeFunction =
