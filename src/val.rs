@@ -21,8 +21,8 @@ pub enum Val {
     Bool(bool),
     Int(i64),
     Float(f64),
-    String(Shared<str>),
-    Symbol(Symbol),
+    String(Shared<String>),
+    Symbol(Shared<Symbol>),
     Pair(SharedMut<Pair>),
     Vec(SharedMut<Vec<Val>>),
     NativeFunction(&'static NativeFunction),
@@ -49,6 +49,12 @@ pub struct Symbol(pub(crate) SmolStr);
 impl From<&str> for Symbol {
     fn from(s: &str) -> Symbol {
         Symbol(s.into())
+    }
+}
+
+impl From<&str> for Shared<Symbol> {
+    fn from(s: &str) -> Self {
+        Shared::new(Symbol::from(s))
     }
 }
 
@@ -171,6 +177,11 @@ mod tests {
     use crate::error::VmErrorKind;
 
     use super::*;
+
+    #[test]
+    fn val_is_16_bytes() {
+        assert_eq!(std::mem::size_of::<Val>(), 16);
+    }
 
     #[test]
     fn false_bool_is_falsey() {
@@ -342,6 +353,13 @@ mod tests {
             unreachable!();
         };
         assert!(Shared::ptr_eq(a, b));
+
+        let sym1 = Val::Symbol("hello".into());
+        let sym2 = sym1.clone();
+        let (Val::Symbol(syma), Val::Symbol(symb)) = (&sym1, &sym2) else {
+            unreachable!();
+        };
+        assert!(Shared::ptr_eq(syma, symb));
 
         let v1 = Val::Vec(vec![Val::Int(1)].into());
         let v2 = v1.clone();

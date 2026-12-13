@@ -110,7 +110,7 @@ pub(crate) fn expect_int(value: &Val) -> Result<i64, VmErrorKind> {
 
 pub(crate) fn expect_str(value: &Val) -> Result<&str, VmErrorKind> {
     match value {
-        Val::String(s) => Ok(s.as_ref()),
+        Val::String(s) => Ok(s.as_str()),
         _ => Err(VmErrorKind::InvalidType {
             expected: "string",
             actual: value.clone(),

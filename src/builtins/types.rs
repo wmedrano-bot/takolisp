@@ -1,7 +1,7 @@
 use crate::{
     builtins::{exact_args, pair::is_proper_list, write_val_unquoted},
     error::VmErrorKind,
-    val::{Symbol, Val, function::NativeFunction},
+    val::{Val, function::NativeFunction},
 };
 
 pub static IS_NIL_FN: NativeFunction =
@@ -149,7 +149,7 @@ fn type_of_fn(args: &[Val]) -> Result<Val, VmErrorKind> {
         Val::Vec(_) => "vec",
         Val::NativeFunction(_) | Val::BytecodeFunction(_) | Val::ClosureFunction(_) => "fn",
     };
-    Ok(Val::Symbol(Symbol::from(name)))
+    Ok(Val::Symbol(name.into()))
 }
 
 fn str_fn(args: &[Val]) -> Result<Val, VmErrorKind> {

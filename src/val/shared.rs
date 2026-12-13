@@ -115,6 +115,12 @@ impl From<&str> for Shared<str> {
     }
 }
 
+impl From<&str> for Shared<String> {
+    fn from(value: &str) -> Self {
+        Self::new(value.to_owned())
+    }
+}
+
 impl From<String> for Shared<str> {
     fn from(value: String) -> Self {
         Self(Rc::from(value))
