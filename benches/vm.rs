@@ -100,6 +100,43 @@ fn bench_vec_churn(c: &mut Criterion) {
     });
 }
 
+/// Stress tests dynamic `Val::String` allocation, slicing, splitting, trimming,
+/// substring checks, length queries, and drop churn on the VM stack.
+fn bench_string_churn(c: &mut Criterion) {
+    let mut vm = Vm::new();
+    vm.eval_str(
+        r#"
+        (define (churn n acc)
+          (if (<= n 0)
+            acc
+            (let ((s (str-trim (str "  item-" n ",alpha,beta  "))))
+              (let ((parts (str-split s ",")))
+                (let ((head (str-slice (first parts) 0 4)))
+                  (churn (- n 1)
+                    (+ acc
+                      (if (str-contains? s head) (len s) 0)
+                      (len (last parts)))))))))
+        "#,
+    )
+    .unwrap();
+    let churn = vm.eval_str("churn").unwrap();
+    // For n in 1..=500: (len s) is 17 (9x), 18 (90x), 19 (401x) => 9392;
+    // (len (last parts)) is 4 (500x) => 2000; total = 11392.
+    assert_eq!(
+        vm.eval(churn.clone(), [Val::Int(500), Val::Int(0)]),
+        Ok(Val::Int(11_392))
+    );
+
+    c.bench_function("string_churn_500", |b| {
+        b.iter(|| {
+            black_box(
+                vm.eval(churn.clone(), [Val::Int(black_box(500)), Val::Int(0)])
+                    .unwrap(),
+            )
+        });
+    });
+}
+
 /// Stress tests `and`/`or` short-circuit jumps (`JumpIfFalseOrPop` /
 /// `JumpIfTrueOrPop`), boolean negation (`not`), and numeric comparisons.
 fn bench_short_circuit(c: &mut Criterion) {
@@ -193,6 +230,7 @@ criterion_group!(
     bench_recursive_sum,
     bench_list_churn,
     bench_vec_churn,
+    bench_string_churn,
     bench_short_circuit,
     bench_closure_churn,
     bench_parse_compile_eval
