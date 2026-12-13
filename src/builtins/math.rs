@@ -126,13 +126,16 @@ fn number_as_float(value: &Val) -> Result<f64, VmErrorKind> {
 }
 
 fn minus_fn(args: &[Val]) -> Result<Val, VmErrorKind> {
-    let (first, rest) = args.split_first().ok_or(VmErrorKind::MissingArgument)?;
+    let (first, rest) = args.split_first().ok_or_else(|| {
+        std::hint::cold_path();
+        VmErrorKind::MissingArgument
+    })?;
     if rest.is_empty() {
         return match first {
-            Val::Int(value) => value
-                .checked_neg()
-                .map(Val::Int)
-                .ok_or(VmErrorKind::IntegerOverflow),
+            Val::Int(value) => value.checked_neg().map(Val::Int).ok_or_else(|| {
+                std::hint::cold_path();
+                VmErrorKind::IntegerOverflow
+            }),
             value => Ok(Val::Float(-number_as_float(value)?)),
         };
     }
@@ -140,10 +143,12 @@ fn minus_fn(args: &[Val]) -> Result<Val, VmErrorKind> {
     let mut total = first.clone();
     for arg in rest {
         total = match (&total, arg) {
-            (Val::Int(lhs), Val::Int(rhs)) => lhs
-                .checked_sub(*rhs)
-                .map(Val::Int)
-                .ok_or(VmErrorKind::IntegerOverflow)?,
+            (Val::Int(lhs), Val::Int(rhs)) => {
+                lhs.checked_sub(*rhs).map(Val::Int).ok_or_else(|| {
+                    std::hint::cold_path();
+                    VmErrorKind::IntegerOverflow
+                })?
+            }
             (lhs, rhs) => Val::Float(number_as_float(lhs)? - number_as_float(rhs)?),
         };
     }
@@ -154,10 +159,12 @@ fn multiply_fn(args: &[Val]) -> Result<Val, VmErrorKind> {
     let mut total = Val::Int(1);
     for arg in args {
         total = match (&total, arg) {
-            (Val::Int(lhs), Val::Int(rhs)) => lhs
-                .checked_mul(*rhs)
-                .map(Val::Int)
-                .ok_or(VmErrorKind::IntegerOverflow)?,
+            (Val::Int(lhs), Val::Int(rhs)) => {
+                lhs.checked_mul(*rhs).map(Val::Int).ok_or_else(|| {
+                    std::hint::cold_path();
+                    VmErrorKind::IntegerOverflow
+                })?
+            }
             (lhs, rhs) => Val::Float(number_as_float(lhs)? * number_as_float(rhs)?),
         };
     }
@@ -165,7 +172,10 @@ fn multiply_fn(args: &[Val]) -> Result<Val, VmErrorKind> {
 }
 
 fn divide_fn(args: &[Val]) -> Result<Val, VmErrorKind> {
-    let (first, rest) = args.split_first().ok_or(VmErrorKind::MissingArgument)?;
+    let (first, rest) = args.split_first().ok_or_else(|| {
+        std::hint::cold_path();
+        VmErrorKind::MissingArgument
+    })?;
     let first_float = number_as_float(first)?;
     if rest.is_empty() {
         if first_float == 0.0 {
@@ -192,7 +202,10 @@ fn mod_fn(args: &[Val]) -> Result<Val, VmErrorKind> {
             if *b == 0 {
                 return Err(VmErrorKind::DivisionByZero);
             }
-            let r = a.checked_rem(*b).ok_or(VmErrorKind::IntegerOverflow)?;
+            let r = a.checked_rem(*b).ok_or_else(|| {
+                std::hint::cold_path();
+                VmErrorKind::IntegerOverflow
+            })?;
             let m = if (r > 0 && *b < 0) || (r < 0 && *b > 0) {
                 r + *b
             } else {
@@ -220,10 +233,10 @@ fn mod_fn(args: &[Val]) -> Result<Val, VmErrorKind> {
 fn abs_fn(args: &[Val]) -> Result<Val, VmErrorKind> {
     let [val] = exact_args::<1>(args)?;
     match val {
-        Val::Int(n) => n
-            .checked_abs()
-            .map(Val::Int)
-            .ok_or(VmErrorKind::IntegerOverflow),
+        Val::Int(n) => n.checked_abs().map(Val::Int).ok_or_else(|| {
+            std::hint::cold_path();
+            VmErrorKind::IntegerOverflow
+        }),
         Val::Float(x) => Ok(Val::Float(x.abs())),
         _ => Err(VmErrorKind::InvalidType {
             expected: "number",
@@ -237,7 +250,10 @@ fn extremum_fn(
     int_better: fn(i64, i64) -> bool,
     float_better: fn(f64, f64) -> bool,
 ) -> Result<Val, VmErrorKind> {
-    let (mut best, rest) = args.split_first().ok_or(VmErrorKind::MissingArgument)?;
+    let (mut best, rest) = args.split_first().ok_or_else(|| {
+        std::hint::cold_path();
+        VmErrorKind::MissingArgument
+    })?;
     let mut best_float = number_as_float(best)?;
 
     for current in rest {
@@ -268,7 +284,10 @@ fn compare_numbers(
     int_cmp: fn(i64, i64) -> bool,
     float_cmp: fn(f64, f64) -> bool,
 ) -> Result<Val, VmErrorKind> {
-    let (mut previous, rest) = args.split_first().ok_or(VmErrorKind::MissingArgument)?;
+    let (mut previous, rest) = args.split_first().ok_or_else(|| {
+        std::hint::cold_path();
+        VmErrorKind::MissingArgument
+    })?;
     let mut previous_float = number_as_float(previous)?;
     let mut result = true;
 
@@ -378,7 +397,10 @@ fn vals_equal(lhs: &Val, rhs: &Val) -> Result<bool, VmErrorKind> {
 }
 
 fn all_vals_equal(args: &[Val]) -> Result<bool, VmErrorKind> {
-    let (first, rest) = args.split_first().ok_or(VmErrorKind::MissingArgument)?;
+    let (first, rest) = args.split_first().ok_or_else(|| {
+        std::hint::cold_path();
+        VmErrorKind::MissingArgument
+    })?;
     for arg in rest {
         if !vals_equal(first, arg)? {
             return Ok(false);

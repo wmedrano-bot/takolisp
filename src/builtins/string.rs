@@ -29,7 +29,10 @@ fn checked_slice_bound(index: i64, len: usize) -> Result<usize, VmErrorKind> {
     usize::try_from(index)
         .ok()
         .filter(|&i| i <= len)
-        .ok_or(VmErrorKind::IndexOutOfBounds { index, len })
+        .ok_or_else(|| {
+            std::hint::cold_path();
+            VmErrorKind::IndexOutOfBounds { index, len }
+        })
 }
 
 fn str_slice_fn(args: &[Val]) -> Result<Val, VmErrorKind> {

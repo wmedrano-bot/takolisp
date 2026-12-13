@@ -116,14 +116,18 @@ impl ClosureFunction {
                     let absolute_idx = idx
                         .checked_add(call_frame.stack_start)
                         .filter(|&i| i < stack_len)
-                        .ok_or(VmErrorKind::StackUnderflow)?;
+                        .ok_or_else(|| {
+                            std::hint::cold_path();
+                            VmErrorKind::StackUnderflow
+                        })?;
                     Ok(call_frame.open_upvalues.open(absolute_idx))
                 }
-                UpvalueSource::Capture(idx) => call_frame
-                    .upvalues
-                    .get(*idx)
-                    .cloned()
-                    .ok_or(VmErrorKind::StackUnderflow),
+                UpvalueSource::Capture(idx) => {
+                    call_frame.upvalues.get(*idx).cloned().ok_or_else(|| {
+                        std::hint::cold_path();
+                        VmErrorKind::StackUnderflow
+                    })
+                }
             })
             .collect::<Result<Shared<[_]>, VmErrorKind>>()?;
         Ok(ClosureFunction { bytecode, upvalues })

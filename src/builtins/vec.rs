@@ -44,7 +44,10 @@ pub(crate) fn checked_index(index: i64, len: usize) -> Result<usize, VmErrorKind
     usize::try_from(index)
         .ok()
         .filter(|&i| i < len)
-        .ok_or(VmErrorKind::IndexOutOfBounds { index, len })
+        .ok_or_else(|| {
+            std::hint::cold_path();
+            VmErrorKind::IndexOutOfBounds { index, len }
+        })
 }
 
 fn vec_fn(args: &[Val]) -> Result<Val, VmErrorKind> {
@@ -52,7 +55,10 @@ fn vec_fn(args: &[Val]) -> Result<Val, VmErrorKind> {
 }
 
 fn vec_push_fn(args: &[Val]) -> Result<Val, VmErrorKind> {
-    let (vec_val, items) = args.split_first().ok_or(VmErrorKind::MissingArgument)?;
+    let (vec_val, items) = args.split_first().ok_or_else(|| {
+        std::hint::cold_path();
+        VmErrorKind::MissingArgument
+    })?;
     if items.is_empty() {
         return Err(VmErrorKind::MissingArgument);
     }

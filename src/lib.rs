@@ -226,20 +226,25 @@ impl Vm {
             match instruction {
                 Instruction::PushConst(val) => self.stack.push(val.clone()),
                 Instruction::Define(sym) => {
-                    let val =
-                        std::mem::take(self.stack.last_mut().ok_or(VmErrorKind::StackUnderflow)?);
+                    let val = std::mem::take(self.stack.last_mut().ok_or_else(|| {
+                        std::hint::cold_path();
+                        VmErrorKind::StackUnderflow
+                    })?);
                     self.modules
                         .get_mut(&call_frame.module_id)
                         .ok_or_else(|| VmErrorKind::ModuleNotFound(call_frame.module_id.clone()))?
                         .insert(sym.clone(), val);
                 }
                 Instruction::SetLocal(idx) => {
-                    let val = self.stack.pop().ok_or(VmErrorKind::StackUnderflow)?;
+                    let val = self.stack.pop().ok_or_else(|| {
+                        std::hint::cold_path();
+                        VmErrorKind::StackUnderflow
+                    })?;
                     let absolute_idx = idx + call_frame.stack_start;
-                    *self
-                        .stack
-                        .get_mut(absolute_idx)
-                        .ok_or(VmErrorKind::StackUnderflow)? = val;
+                    *self.stack.get_mut(absolute_idx).ok_or_else(|| {
+                        std::hint::cold_path();
+                        VmErrorKind::StackUnderflow
+                    })? = val;
                 }
                 Instruction::Lookup(module, sym) => {
                     let mod_ref = self
@@ -258,23 +263,29 @@ impl Vm {
                 }
                 Instruction::LookupLocal(idx) => {
                     let absolute_idx = idx + call_frame.stack_start;
-                    let val = self
-                        .stack
-                        .get(absolute_idx)
-                        .ok_or(VmErrorKind::StackUnderflow)?;
+                    let val = self.stack.get(absolute_idx).ok_or_else(|| {
+                        std::hint::cold_path();
+                        VmErrorKind::StackUnderflow
+                    })?;
                     self.stack.push(val.clone());
                 }
                 Instruction::LookupUpvalue(idx) => {
                     let upvalue = &*call_frame
                         .upvalues
                         .get(*idx)
-                        .ok_or(VmErrorKind::StackUnderflow)?
+                        .ok_or_else(|| {
+                            std::hint::cold_path();
+                            VmErrorKind::StackUnderflow
+                        })?
                         .borrow();
                     let val = match upvalue {
                         Upvalue::Open(idx) => self
                             .stack
                             .get(*idx)
-                            .ok_or(VmErrorKind::StackUnderflow)?
+                            .ok_or_else(|| {
+                                std::hint::cold_path();
+                                VmErrorKind::StackUnderflow
+                            })?
                             .clone(),
                         Upvalue::Closed(val) => val.clone(),
                     };
@@ -290,13 +301,19 @@ impl Vm {
                 }
                 Instruction::Jump(n) => call_frame.instruction_idx += *n,
                 Instruction::JumpIfNot(n) => {
-                    let val = self.stack.pop().ok_or(VmErrorKind::StackUnderflow)?;
+                    let val = self.stack.pop().ok_or_else(|| {
+                        std::hint::cold_path();
+                        VmErrorKind::StackUnderflow
+                    })?;
                     if val.is_falsey() {
                         call_frame.instruction_idx += *n;
                     }
                 }
                 Instruction::JumpIfFalseOrPop(n) => {
-                    let val = self.stack.last().ok_or(VmErrorKind::StackUnderflow)?;
+                    let val = self.stack.last().ok_or_else(|| {
+                        std::hint::cold_path();
+                        VmErrorKind::StackUnderflow
+                    })?;
                     if val.is_falsey() {
                         call_frame.instruction_idx += *n;
                     } else {
@@ -304,7 +321,10 @@ impl Vm {
                     }
                 }
                 Instruction::JumpIfTrueOrPop(n) => {
-                    let val = self.stack.last().ok_or(VmErrorKind::StackUnderflow)?;
+                    let val = self.stack.last().ok_or_else(|| {
+                        std::hint::cold_path();
+                        VmErrorKind::StackUnderflow
+                    })?;
                     if !val.is_falsey() {
                         call_frame.instruction_idx += *n;
                     } else {
@@ -374,16 +394,25 @@ impl Vm {
                     call_frame = call_frames.last_mut().expect("just pushed a call frame");
                 }
                 Instruction::Return => {
-                    let returning_frame = call_frames.pop().ok_or(VmErrorKind::StackUnderflow)?;
+                    let returning_frame = call_frames.pop().ok_or_else(|| {
+                        std::hint::cold_path();
+                        VmErrorKind::StackUnderflow
+                    })?;
                     returning_frame.open_upvalues.close(&self.stack);
-                    let return_val = self.stack.pop().ok_or(VmErrorKind::StackUnderflow)?;
+                    let return_val = self.stack.pop().ok_or_else(|| {
+                        std::hint::cold_path();
+                        VmErrorKind::StackUnderflow
+                    })?;
                     match returning_frame.return_address {
                         ReturnAddress::Stack(idx) => self.stack[idx] = return_val,
                         ReturnAddress::Discard => {}
                         ReturnAddress::Exit => return Ok(return_val),
                     }
                     self.stack.truncate(returning_frame.stack_start);
-                    call_frame = call_frames.last_mut().ok_or(VmErrorKind::StackUnderflow)?;
+                    call_frame = call_frames.last_mut().ok_or_else(|| {
+                        std::hint::cold_path();
+                        VmErrorKind::StackUnderflow
+                    })?;
                 }
             }
         }
@@ -394,14 +423,14 @@ impl Vm {
         n: usize,
         call_frames: &'a mut Vec<CallFrame>,
     ) -> Result<&'a mut CallFrame, VmErrorKind> {
-        let stack_start = self
-            .stack
-            .len()
-            .checked_sub(n)
-            .ok_or(VmErrorKind::StackUnderflow)?;
-        let func_idx = stack_start
-            .checked_sub(1)
-            .ok_or(VmErrorKind::StackUnderflow)?;
+        let stack_start = self.stack.len().checked_sub(n).ok_or_else(|| {
+            std::hint::cold_path();
+            VmErrorKind::StackUnderflow
+        })?;
+        let func_idx = stack_start.checked_sub(1).ok_or_else(|| {
+            std::hint::cold_path();
+            VmErrorKind::StackUnderflow
+        })?;
         let func_val = self.stack[func_idx].clone();
         let (bytecode_function, upvalues) = match &func_val {
             Val::NativeFunction(native_function) => {
@@ -423,7 +452,10 @@ impl Vm {
                 })?;
                 self.stack[func_idx] = ret;
                 self.stack.truncate(stack_start);
-                return call_frames.last_mut().ok_or(VmErrorKind::StackUnderflow);
+                return call_frames.last_mut().ok_or_else(|| {
+                    std::hint::cold_path();
+                    VmErrorKind::StackUnderflow
+                });
             }
             Val::BytecodeFunction(bytecode_function) => {
                 let upvalues = Shared::default();
