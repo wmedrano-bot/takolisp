@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use crate::{
     Module, Vm,
     error::VmErrorKind,
-    val::{Val, function::NativeFunction},
+    val::{SymbolTable, Val, function::NativeFunction},
 };
 
 mod collection;
@@ -85,9 +85,9 @@ const BUILTINS: &[&NativeFunction] = &[
     &PRINTLN_FN,
 ];
 
-pub fn register(module: &mut Module) {
+pub fn register(module: &mut Module, symbols: &mut SymbolTable) {
     for &func in BUILTINS {
-        module.insert(func.name(), Val::NativeFunction(func));
+        module.insert(symbols.intern(func.name()), Val::NativeFunction(func));
     }
 }
 
@@ -129,6 +129,8 @@ pub(crate) fn write_val_unquoted(out: &mut String, vm: &Vm, value: &Val) {
 
 #[cfg(test)]
 mod tests {
+    use crate::val::Symbol;
+
     use super::*;
 
     #[test]
@@ -148,6 +150,19 @@ mod tests {
                     .nth(1)
                     .is_some_and(|line| !line.trim().is_empty()),
                 "builtin `{name}` docstring should include a description line"
+            );
+        }
+    }
+
+    #[test]
+    fn all_builtins_do_not_require_heap_allocation() {
+        for func in BUILTINS {
+            let name = func.name();
+            let sym = Symbol::try_inline(name)
+                .unwrap_or_else(|| panic!("builtin `{name}` should fit inline or static"));
+            assert!(
+                !sym.is_interned(),
+                "builtin `{name}` should not require heap allocation"
             );
         }
     }

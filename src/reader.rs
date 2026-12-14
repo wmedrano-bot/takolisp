@@ -1,6 +1,6 @@
 use crate::{
     tokenizer::{Span, Token, TokenKind, Tokenizer},
-    val::Val,
+    val::{SymbolTable, Val},
 };
 
 /// An error associated with [`ValReader`].
@@ -20,8 +20,9 @@ pub enum ReaderErrorKind {
 }
 
 /// Parse text as [`Val`] objects.
-#[derive(Default, Debug)]
-pub struct ValReader {
+#[derive(Debug)]
+pub struct ValReader<'a> {
+    symbols: &'a mut SymbolTable,
     atom: Option<Val>,
     lists: Vec<Vec<Val>>,
 }
@@ -88,9 +89,9 @@ impl<'a> Atom<'a> {
         Ok(Self::String(value))
     }
 
-    pub fn to_val(self) -> Val {
+    pub fn to_val(self, symbols: &mut SymbolTable) -> Val {
         match self {
-            Atom::Identifier(ident) => Val::Symbol(ident.into()),
+            Atom::Identifier(ident) => Val::Symbol(symbols.intern(ident)),
             Atom::Bool(b) => Val::Bool(b),
             Atom::Int(i) => Val::Int(i),
             Atom::Float(f) => Val::Float(f),
@@ -99,7 +100,15 @@ impl<'a> Atom<'a> {
     }
 }
 
-impl ValReader {
+impl<'a> ValReader<'a> {
+    pub fn new(symbols: &'a mut SymbolTable) -> Self {
+        Self {
+            symbols,
+            atom: None,
+            lists: Vec::new(),
+        }
+    }
+
     fn push_val(&mut self, val: Val) {
         match self.lists.last_mut() {
             Some(list) => list.push(val),
@@ -108,7 +117,7 @@ impl ValReader {
     }
 }
 
-impl Reader for ValReader {
+impl Reader for ValReader<'_> {
     type Value = Val;
     type Err = ValReadError;
 
@@ -133,7 +142,7 @@ impl Reader for ValReader {
     }
 
     fn visit_atom(&mut self, atom: Atom, _: Token) -> Result<(), Self::Err> {
-        let val = atom.to_val();
+        let val = atom.to_val(self.symbols);
         self.push_val(val);
         Ok(())
     }
@@ -265,9 +274,11 @@ impl<'a, R: Reader> ReaderIter<'a, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::symbol;
 
     fn read_one(source: &str) -> Option<Result<Val, ValReadError>> {
-        let mut reader = ValReader::default().iter(source);
+        let mut symbols = SymbolTable::new();
+        let mut reader = ValReader::new(&mut symbols).iter(source);
         let res = reader.next()?;
         assert!(reader.next().is_none());
         Some(res)
@@ -280,7 +291,7 @@ mod tests {
 
     #[test]
     fn symbol_returns_symbol() {
-        assert_eq!(read_one("hello"), Some(Ok(Val::Symbol("hello".into()))));
+        assert_eq!(read_one("hello"), Some(Ok(Val::Symbol(symbol!("hello")))));
     }
 
     #[test]
@@ -298,12 +309,13 @@ mod tests {
 
     #[test]
     fn boolean_like_identifiers_return_symbols() {
+        let mut symbols = SymbolTable::new();
         for source in ["true", "false", "#trueish", "#falsehood", "#True", "#FALSE"] {
-            assert_eq!(
-                read_one(source),
-                Some(Ok(Val::Symbol(source.into()))),
-                "{source}"
-            );
+            let expected = symbols.intern(source);
+            let mut reader = ValReader::new(&mut symbols).iter(source);
+            let val = reader.next();
+            assert!(reader.next().is_none());
+            assert_eq!(val, Some(Ok(Val::Symbol(expected))), "{source}");
         }
     }
 
@@ -327,7 +339,7 @@ mod tests {
         for source in ["-", "+", "...", "inf", "nan", "-inf", "1abc", "1.2.3"] {
             assert_eq!(
                 read_one(source),
-                Some(Ok(Val::Symbol(source.into()))),
+                Some(Ok(Val::Symbol(symbol!(source)))),
                 "{source}"
             );
         }
@@ -424,9 +436,9 @@ mod tests {
         assert_eq!(
             read_one(r#"(first "hello" ("" last) "world")"#),
             Some(Ok(Val::list([
-                Val::Symbol("first".into()),
+                Val::Symbol(symbol!("first")),
                 Val::String("hello".into()),
-                Val::list([Val::String("".into()), Val::Symbol("last".into())]),
+                Val::list([Val::String("".into()), Val::Symbol(symbol!("last"))]),
                 Val::String("world".into()),
             ])))
         );
@@ -434,7 +446,10 @@ mod tests {
 
     #[test]
     fn adjacent_quoted_strings_return_separate_values() {
-        let values: Vec<_> = ValReader::default().iter(r#""first""second""#).collect();
+        let mut symbols = SymbolTable::new();
+        let values: Vec<_> = ValReader::new(&mut symbols)
+            .iter(r#""first""second""#)
+            .collect();
         assert_eq!(
             values,
             vec![
@@ -490,9 +505,9 @@ mod tests {
         assert_eq!(
             read_one("(a b (c))"),
             Some(Ok(Val::list([
-                Val::Symbol("a".into()),
-                Val::Symbol("b".into()),
-                Val::list([Val::Symbol("c".into())]),
+                Val::Symbol(symbol!("a")),
+                Val::Symbol(symbol!("b")),
+                Val::list([Val::Symbol(symbol!("c"))]),
             ])))
         );
     }
@@ -521,7 +536,10 @@ mod tests {
 
     #[test]
     fn reader_resets_state_after_error_in_list() {
-        let values: Vec<_> = ValReader::default().iter(r#"(a "bad\q" 42"#).collect();
+        let mut symbols = SymbolTable::new();
+        let values: Vec<_> = ValReader::new(&mut symbols)
+            .iter(r#"(a "bad\q" 42"#)
+            .collect();
         assert_eq!(
             values,
             vec![
@@ -545,12 +563,13 @@ mod tests {
         assert_eq!(
             read_one("; leading\n(+ 1 ; inline\n 2) ; trailing"),
             Some(Ok(Val::list([
-                Val::Symbol("+".into()),
+                Val::Symbol(symbol!("+")),
                 Val::Int(1),
                 Val::Int(2),
             ])))
         );
-        let values: Vec<_> = ValReader::default()
+        let mut symbols = SymbolTable::new();
+        let values: Vec<_> = ValReader::new(&mut symbols)
             .iter("; header\n1 ; first\n; middle\n(a;inline\nb)\n; footer")
             .collect();
         assert_eq!(
@@ -558,8 +577,8 @@ mod tests {
             vec![
                 Ok(Val::Int(1)),
                 Ok(Val::list([
-                    Val::Symbol("a".into()),
-                    Val::Symbol("b".into()),
+                    Val::Symbol(symbol!("a")),
+                    Val::Symbol(symbol!("b")),
                 ])),
             ]
         );
