@@ -2,7 +2,7 @@ use annotate_snippets::{AnnotationKind, Level, Renderer, Snippet};
 use smol_str::SmolStr;
 
 use crate::{
-    Vm,
+    InvalidHandle, SlabOverflow, Vm,
     compiler::CompilerError,
     val::{BorrowError, BorrowMutError, Symbol, SymbolTable, Val},
 };
@@ -99,10 +99,10 @@ impl StackFrame {
     }
 
     fn fmt_with(&self, f: &mut std::fmt::Formatter<'_>, vm: Option<&Vm>) -> std::fmt::Result {
-        self.func.fmt_display(f, vm)?;
+        self.func.fmt_display(f, vm.map(Vm::heap))?;
         if let Some(module) = self.module() {
             f.write_str(" (")?;
-            module.fmt_with(f, vm.map(Vm::symbols))?;
+            module.fmt_with(f, vm.map(|vm| &vm.heap().symbols))?;
             f.write_str(")")?;
         }
         Ok(())
@@ -137,6 +137,8 @@ impl std::error::Error for VmError {}
 pub enum VmErrorKind {
     StackUnderflow,
     StackOverflow,
+    HeapOverflow,
+    InvalidHandle,
     NotCallable(Val),
     MissingArgument,
     TooManyArguments,
@@ -193,9 +195,11 @@ impl VmErrorKind {
         match self {
             VmErrorKind::StackUnderflow => f.write_str("stack underflow"),
             VmErrorKind::StackOverflow => f.write_str("stack overflow"),
+            VmErrorKind::HeapOverflow => f.write_str("heap overflow"),
+            VmErrorKind::InvalidHandle => f.write_str("invalid handle"),
             VmErrorKind::NotCallable(val) => {
                 f.write_str("value is not callable: ")?;
-                val.fmt_display(f, vm)
+                val.fmt_display(f, vm.map(Vm::heap))
             }
             VmErrorKind::MissingArgument => f.write_str("missing argument"),
             VmErrorKind::TooManyArguments => f.write_str("too many arguments"),
@@ -209,7 +213,7 @@ impl VmErrorKind {
                 } else {
                     "arguments"
                 };
-                func.fmt_display(f, vm)?;
+                func.fmt_display(f, vm.map(Vm::heap))?;
                 write!(f, ": expected {expected} {noun}, got {actual}")
             }
             VmErrorKind::IntegerOverflow => f.write_str("integer overflow"),
@@ -219,19 +223,19 @@ impl VmErrorKind {
             }
             VmErrorKind::InvalidValue { expected, actual } => {
                 write!(f, "invalid value: expected {expected}, got ")?;
-                actual.fmt_display(f, vm)
+                actual.fmt_display(f, vm.map(Vm::heap))
             }
             VmErrorKind::BorrowConflict => f.write_str("value is already borrowed"),
             VmErrorKind::InvalidType { expected, actual } => {
                 write!(f, "invalid type: expected {expected}, got ")?;
-                actual.fmt_display(f, vm)
+                actual.fmt_display(f, vm.map(Vm::heap))
             }
             VmErrorKind::ModuleNotFound(id) => {
                 f.write_str("module not found: ")?;
-                id.fmt_with(f, vm.map(Vm::symbols))
+                id.fmt_with(f, vm.map(|vm| &vm.heap().symbols))
             }
             VmErrorKind::ImportNotFound { module, alias } => {
-                let symbols = vm.map(Vm::symbols);
+                let symbols = vm.map(|vm| &vm.heap().symbols);
                 f.write_str("no import named `")?;
                 fmt_symbol(f, alias, symbols)?;
                 f.write_str("` in module ")?;
@@ -243,7 +247,7 @@ impl VmErrorKind {
                 existing,
                 new,
             } => {
-                let symbols = vm.map(Vm::symbols);
+                let symbols = vm.map(|vm| &vm.heap().symbols);
                 f.write_str("import alias `")?;
                 fmt_symbol(f, alias, symbols)?;
                 f.write_str("` is already bound to ")?;
@@ -252,7 +256,7 @@ impl VmErrorKind {
                 new.fmt_with(f, symbols)
             }
             VmErrorKind::SymbolNotFound { module, name } => {
-                let symbols = vm.map(Vm::symbols);
+                let symbols = vm.map(|vm| &vm.heap().symbols);
                 f.write_str("symbol `")?;
                 fmt_symbol(f, name, symbols)?;
                 f.write_str("` not found in module ")?;
@@ -325,6 +329,18 @@ impl From<BorrowError> for VmErrorKind {
 impl From<BorrowMutError> for VmErrorKind {
     fn from(_: BorrowMutError) -> Self {
         VmErrorKind::BorrowConflict
+    }
+}
+
+impl From<SlabOverflow> for VmErrorKind {
+    fn from(_: SlabOverflow) -> Self {
+        VmErrorKind::HeapOverflow
+    }
+}
+
+impl From<InvalidHandle> for VmErrorKind {
+    fn from(_: InvalidHandle) -> Self {
+        VmErrorKind::InvalidHandle
     }
 }
 
@@ -496,18 +512,26 @@ mod tests {
 
     #[test]
     fn builtin_errors_display_readably() {
+        let mut vm = Vm::new();
+        let abc = vm.heap_mut().strings.insert(SmolStr::new("abc")).unwrap();
         assert_eq!(VmErrorKind::DivisionByZero.to_string(), "division by zero");
+        assert_eq!(VmErrorKind::HeapOverflow.to_string(), "heap overflow");
+        assert_eq!(VmErrorKind::InvalidHandle.to_string(), "invalid handle");
         assert_eq!(
             VmErrorKind::IndexOutOfBounds { index: 5, len: 3 }.to_string(),
             "index 5 out of bounds for length 3"
         );
+        let invalid_val_err = VmError::from(VmErrorKind::InvalidValue {
+            expected: "integer string",
+            actual: Val::String(abc),
+        });
         assert_eq!(
-            VmErrorKind::InvalidValue {
-                expected: "integer string",
-                actual: Val::String("abc".into()),
-            }
-            .to_string(),
+            invalid_val_err.formatted(&vm).to_string(),
             r#"invalid value: expected integer string, got "abc""#
+        );
+        assert_eq!(
+            invalid_val_err.to_string(),
+            "invalid value: expected integer string, got #<string#0>"
         );
         assert_eq!(
             VmErrorKind::BorrowConflict.to_string(),
@@ -567,7 +591,7 @@ mod tests {
 
     #[test]
     fn stack_trace_display_handles_empty_and_moduleless_frames() {
-        fn noop(_: &Vm, _: &[Val]) -> Result<Val, VmErrorKind> {
+        fn noop(_: &mut crate::Heap, _: &[Val]) -> Result<Val, VmErrorKind> {
             Ok(Val::Nil)
         }
         static NATIVE: crate::val::function::NativeFunction =

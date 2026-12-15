@@ -1,6 +1,9 @@
+use smol_str::SmolStr;
+
 use crate::{
+    Heap, SlabOverflow,
     tokenizer::{Span, Token, TokenKind, Tokenizer},
-    val::{SymbolTable, Val},
+    val::Val,
 };
 
 /// An error associated with [`ValReader`].
@@ -17,12 +20,13 @@ pub enum ReaderErrorKind {
     UnclosedParen,
     UnterminatedString,
     InvalidEscape,
+    HeapOverflow,
 }
 
 /// Parse text as [`Val`] objects.
 #[derive(Debug)]
 pub struct ValReader<'a> {
-    symbols: &'a mut SymbolTable,
+    heap: &'a mut Heap,
     atom: Option<Val>,
     lists: Vec<Vec<Val>>,
 }
@@ -89,21 +93,21 @@ impl<'a> Atom<'a> {
         Ok(Self::String(value))
     }
 
-    pub fn to_val(self, symbols: &mut SymbolTable) -> Val {
-        match self {
-            Atom::Identifier(ident) => Val::Symbol(symbols.intern(ident)),
+    pub fn to_val(self, heap: &mut Heap) -> Result<Val, SlabOverflow> {
+        Ok(match self {
+            Atom::Identifier(ident) => Val::Symbol(heap.symbols.intern(ident)),
             Atom::Bool(b) => Val::Bool(b),
             Atom::Int(i) => Val::Int(i),
             Atom::Float(f) => Val::Float(f),
-            Atom::String(s) => Val::String(s.into()),
-        }
+            Atom::String(s) => Val::String(heap.strings.insert(SmolStr::from(s))?),
+        })
     }
 }
 
 impl<'a> ValReader<'a> {
-    pub fn new(symbols: &'a mut SymbolTable) -> Self {
+    pub fn new(heap: &'a mut Heap) -> Self {
         Self {
-            symbols,
+            heap,
             atom: None,
             lists: Vec::new(),
         }
@@ -141,8 +145,10 @@ impl Reader for ValReader<'_> {
         Ok(())
     }
 
-    fn visit_atom(&mut self, atom: Atom, _: Token) -> Result<(), Self::Err> {
-        let val = atom.to_val(self.symbols);
+    fn visit_atom(&mut self, atom: Atom, token: Token) -> Result<(), Self::Err> {
+        let val = atom
+            .to_val(self.heap)
+            .map_err(|_| self.error(ReaderErrorKind::HeapOverflow, token))?;
         self.push_val(val);
         Ok(())
     }
@@ -277,11 +283,23 @@ mod tests {
     use crate::symbol;
 
     fn read_one(source: &str) -> Option<Result<Val, ValReadError>> {
-        let mut symbols = SymbolTable::new();
-        let mut reader = ValReader::new(&mut symbols).iter(source);
+        let mut heap = Heap::default();
+        read_one_with(source, &mut heap)
+    }
+
+    fn read_one_with(source: &str, heap: &mut Heap) -> Option<Result<Val, ValReadError>> {
+        let mut reader = ValReader::new(heap).iter(source);
         let res = reader.next()?;
         assert!(reader.next().is_none());
         Some(res)
+    }
+
+    fn read_string(source: &str) -> String {
+        let mut heap = Heap::default();
+        let Val::String(handle) = read_one_with(source, &mut heap).unwrap().unwrap() else {
+            panic!("expected string for {source}");
+        };
+        heap.strings.get(handle).unwrap().to_string()
     }
 
     #[test]
@@ -309,10 +327,10 @@ mod tests {
 
     #[test]
     fn boolean_like_identifiers_return_symbols() {
-        let mut symbols = SymbolTable::new();
+        let mut heap = Heap::default();
         for source in ["true", "false", "#trueish", "#falsehood", "#True", "#FALSE"] {
-            let expected = symbols.intern(source);
-            let mut reader = ValReader::new(&mut symbols).iter(source);
+            let expected = heap.symbols.intern(source);
+            let mut reader = ValReader::new(&mut heap).iter(source);
             let val = reader.next();
             assert!(reader.next().is_none());
             assert_eq!(val, Some(Ok(Val::Symbol(expected))), "{source}");
@@ -347,15 +365,12 @@ mod tests {
 
     #[test]
     fn quoted_string_returns_string_value_without_quotes() {
-        assert_eq!(
-            read_one(r#""hello""#),
-            Some(Ok(Val::String("hello".into())))
-        );
+        assert_eq!(read_string(r#""hello""#), "hello");
     }
 
     #[test]
     fn empty_quoted_string_returns_empty_string() {
-        assert_eq!(read_one(r#""""#), Some(Ok(Val::String("".into()))));
+        assert_eq!(read_string(r#""""#), "");
     }
 
     #[test]
@@ -403,20 +418,13 @@ mod tests {
                 expected: "héllo\n世界🐙",
             },
         ] {
-            assert_eq!(
-                read_one(case.source),
-                Some(Ok(Val::String(case.expected.into()))),
-                "{}",
-                case.source
-            );
+            assert_eq!(read_string(case.source), case.expected, "{}", case.source);
         }
-        assert_eq!(
-            read_one(r#"("a\nb" ("\t"))"#),
-            Some(Ok(Val::list([
-                Val::String("a\nb".into()),
-                Val::list([Val::String("\t".into())]),
-            ])))
-        );
+        let mut heap = Heap::default();
+        let val = read_one_with(r#"("a\nb" ("\t"))"#, &mut heap)
+            .unwrap()
+            .unwrap();
+        assert_eq!(val.formatted(&heap).to_string(), r#"("a\nb" ("\t"))"#);
     }
 
     #[test]
@@ -433,30 +441,27 @@ mod tests {
 
     #[test]
     fn list_containing_strings_and_symbols_preserves_values_and_order() {
+        let mut heap = Heap::default();
+        let val = read_one_with(r#"(first "hello" ("" last) "world")"#, &mut heap)
+            .unwrap()
+            .unwrap();
         assert_eq!(
-            read_one(r#"(first "hello" ("" last) "world")"#),
-            Some(Ok(Val::list([
-                Val::Symbol(symbol!("first")),
-                Val::String("hello".into()),
-                Val::list([Val::String("".into()), Val::Symbol(symbol!("last"))]),
-                Val::String("world".into()),
-            ])))
+            val.formatted(&heap).to_string(),
+            r#"(first "hello" ("" last) "world")"#
         );
     }
 
     #[test]
     fn adjacent_quoted_strings_return_separate_values() {
-        let mut symbols = SymbolTable::new();
-        let values: Vec<_> = ValReader::new(&mut symbols)
+        let mut heap = Heap::default();
+        let values: Vec<_> = ValReader::new(&mut heap)
             .iter(r#""first""second""#)
             .collect();
-        assert_eq!(
-            values,
-            vec![
-                Ok(Val::String("first".into())),
-                Ok(Val::String("second".into()))
-            ]
-        );
+        let formatted: Vec<_> = values
+            .into_iter()
+            .map(|res| res.unwrap().formatted(&heap).to_string())
+            .collect();
+        assert_eq!(formatted, vec![r#""first""#, r#""second""#]);
     }
 
     #[test]
@@ -536,10 +541,8 @@ mod tests {
 
     #[test]
     fn reader_resets_state_after_error_in_list() {
-        let mut symbols = SymbolTable::new();
-        let values: Vec<_> = ValReader::new(&mut symbols)
-            .iter(r#"(a "bad\q" 42"#)
-            .collect();
+        let mut heap = Heap::default();
+        let values: Vec<_> = ValReader::new(&mut heap).iter(r#"(a "bad\q" 42"#).collect();
         assert_eq!(
             values,
             vec![
@@ -568,8 +571,8 @@ mod tests {
                 Val::Int(2),
             ])))
         );
-        let mut symbols = SymbolTable::new();
-        let values: Vec<_> = ValReader::new(&mut symbols)
+        let mut heap = Heap::default();
+        let values: Vec<_> = ValReader::new(&mut heap)
             .iter("; header\n1 ; first\n; middle\n(a;inline\nb)\n; footer")
             .collect();
         assert_eq!(

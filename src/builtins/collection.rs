@@ -1,9 +1,8 @@
+use smol_str::SmolStr;
+
 use crate::{
-    Vm,
-    builtins::{
-        exact_args, expect_int,
-        vec::{checked_index, expect_vec},
-    },
+    Heap,
+    builtins::{exact_args, vec::checked_index},
     error::VmErrorKind,
     val::{SharedMut, Val, function::NativeFunction},
 };
@@ -85,7 +84,7 @@ fn for_each_list_elem(
     }
 }
 
-fn len_fn(_vm: &Vm, args: &[Val]) -> Result<Val, VmErrorKind> {
+fn len_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [val] = exact_args::<1>(args)?;
     let len = match val {
         Val::Nil => 0,
@@ -95,7 +94,7 @@ fn len_fn(_vm: &Vm, args: &[Val]) -> Result<Val, VmErrorKind> {
             len
         }
         Val::Vec(vec) => vec.try_borrow()?.len(),
-        Val::String(s) => s.chars().count(),
+        Val::String(handle) => heap.strings.get(*handle)?.chars().count(),
         _ => {
             return Err(VmErrorKind::InvalidType {
                 expected: "list, vec, or string",
@@ -107,13 +106,13 @@ fn len_fn(_vm: &Vm, args: &[Val]) -> Result<Val, VmErrorKind> {
     Ok(Val::Int(len))
 }
 
-fn empty_fn(_vm: &Vm, args: &[Val]) -> Result<Val, VmErrorKind> {
+fn empty_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [val] = exact_args::<1>(args)?;
     let is_empty = match val {
         Val::Nil => true,
         Val::Pair(_) => false,
         Val::Vec(vec) => vec.try_borrow()?.is_empty(),
-        Val::String(s) => s.is_empty(),
+        Val::String(handle) => heap.strings.get(*handle)?.is_empty(),
         _ => {
             return Err(VmErrorKind::InvalidType {
                 expected: "list, vec, or string",
@@ -124,7 +123,7 @@ fn empty_fn(_vm: &Vm, args: &[Val]) -> Result<Val, VmErrorKind> {
     Ok(Val::Bool(is_empty))
 }
 
-fn first_fn(_vm: &Vm, args: &[Val]) -> Result<Val, VmErrorKind> {
+fn first_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [val] = exact_args::<1>(args)?;
     match val {
         Val::Nil => Ok(Val::Nil),
@@ -137,7 +136,7 @@ fn first_fn(_vm: &Vm, args: &[Val]) -> Result<Val, VmErrorKind> {
     }
 }
 
-fn last_fn(_vm: &Vm, args: &[Val]) -> Result<Val, VmErrorKind> {
+fn last_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [val] = exact_args::<1>(args)?;
     match val {
         Val::Nil => Ok(Val::Nil),
@@ -154,7 +153,7 @@ fn last_fn(_vm: &Vm, args: &[Val]) -> Result<Val, VmErrorKind> {
     }
 }
 
-fn rest_fn(_vm: &Vm, args: &[Val]) -> Result<Val, VmErrorKind> {
+fn rest_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [val] = exact_args::<1>(args)?;
     match val {
         Val::Nil => Ok(Val::Nil),
@@ -220,9 +219,9 @@ fn nth_list(collection: &Val, index: i64) -> Result<Val, VmErrorKind> {
     }
 }
 
-fn nth_fn(_vm: &Vm, args: &[Val]) -> Result<Val, VmErrorKind> {
+fn nth_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [collection, index_val] = exact_args::<2>(args)?;
-    let index = expect_int(index_val)?;
+    let index = index_val.try_as_int()?;
     match collection {
         Val::Nil => Err(VmErrorKind::IndexOutOfBounds { index, len: 0 }),
         Val::Pair(_) => nth_list(collection, index),
@@ -231,11 +230,14 @@ fn nth_fn(_vm: &Vm, args: &[Val]) -> Result<Val, VmErrorKind> {
             let idx = checked_index(index, items.len())?;
             Ok(items[idx].clone())
         }
-        Val::String(s) => {
+        Val::String(handle) => {
+            let s = heap.strings.get(*handle)?;
             if let Ok(idx) = usize::try_from(index)
                 && let Some(ch) = s.chars().nth(idx)
             {
-                return Ok(Val::String(ch.to_string().into()));
+                let mut buf = [0u8; 4];
+                let ch_str = SmolStr::new(ch.encode_utf8(&mut buf));
+                return Ok(Val::String(heap.strings.insert(ch_str)?));
             }
             Err(VmErrorKind::IndexOutOfBounds {
                 index,
@@ -249,7 +251,7 @@ fn nth_fn(_vm: &Vm, args: &[Val]) -> Result<Val, VmErrorKind> {
     }
 }
 
-fn concat_fn(_vm: &Vm, args: &[Val]) -> Result<Val, VmErrorKind> {
+fn concat_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let Some((first, rest)) = args.split_first() else {
         return Ok(Val::Nil);
     };
@@ -257,7 +259,7 @@ fn concat_fn(_vm: &Vm, args: &[Val]) -> Result<Val, VmErrorKind> {
         Val::Vec(first_vec) => {
             let mut result = first_vec.try_borrow()?.clone();
             for arg in rest {
-                let vec = expect_vec(arg)?;
+                let vec = arg.try_as_vec()?;
                 result.extend(vec.try_borrow()?.iter().cloned());
             }
             Ok(Val::Vec(result.into()))
@@ -423,14 +425,14 @@ mod tests {
         assert_eq!(vm.eval_str("(nth (list 10 20 30) 0)"), Ok(Val::Int(10)));
         assert_eq!(vm.eval_str("(nth (list 10 20 30) 2)"), Ok(Val::Int(30)));
         assert_eq!(vm.eval_str("(nth (vec 10 20 30) 1)"), Ok(Val::Int(20)));
-        assert_eq!(
-            vm.eval_str(r#"(nth "héllo 🐙" 1)"#),
-            Ok(Val::String("é".into()))
-        );
-        assert_eq!(
-            vm.eval_str(r#"(nth "héllo 🐙" 6)"#),
-            Ok(Val::String("🐙".into()))
-        );
+        let Val::String(ch) = vm.eval_str(r#"(nth "héllo 🐙" 1)"#).unwrap() else {
+            panic!("expected string");
+        };
+        assert_eq!(vm.heap().strings.get(ch).map(SmolStr::as_str), Ok("é"));
+        let Val::String(ch) = vm.eval_str(r#"(nth "héllo 🐙" 6)"#).unwrap() else {
+            panic!("expected string");
+        };
+        assert_eq!(vm.heap().strings.get(ch).map(SmolStr::as_str), Ok("🐙"));
     }
 
     #[test]
@@ -460,12 +462,13 @@ mod tests {
             vm.eval_str(r#"(nth "ab" 2)"#),
             VmErrorKind::IndexOutOfBounds { index: 2, len: 2 }
         );
+        let err = vm.eval_str(r#"(nth (vec 1) "0")"#).unwrap_err();
         assert_vm_err!(
-            vm.eval_str(r#"(nth (vec 1) "0")"#),
-            VmErrorKind::InvalidType {
+            Err::<Val, _>(err),
+            matches VmErrorKind::InvalidType {
                 expected: "int",
-                actual: Val::String("0".into()),
-            }
+                actual: Val::String(h),
+            } if vm.heap().strings.get(h).map(SmolStr::as_str) == Ok("0")
         );
     }
 

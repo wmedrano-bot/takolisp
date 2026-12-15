@@ -1,8 +1,8 @@
 use crate::{
-    Vm,
+    Heap,
     builtins::exact_args,
     error::VmErrorKind,
-    val::{Pair, SharedMut, Val, function::NativeFunction},
+    val::{SharedMut, Val, function::NativeFunction},
 };
 
 pub static CONS_FN: NativeFunction = NativeFunction::new(
@@ -36,16 +36,6 @@ pub static LIST_FN: NativeFunction = NativeFunction::new(
     "(list val ...)\nCreate a new proper list containing the given arguments.",
 );
 
-pub(crate) fn expect_pair(value: &Val) -> Result<&SharedMut<Pair>, VmErrorKind> {
-    match value {
-        Val::Pair(pair) => Ok(pair),
-        _ => Err(VmErrorKind::InvalidType {
-            expected: "pair",
-            actual: value.clone(),
-        }),
-    }
-}
-
 /// Returns `true` if `val` is a proper finite list (`Val::Nil` or a finite
 /// `Val::Pair` chain ending in `Val::Nil`).
 pub(crate) fn is_proper_list(val: &Val) -> Result<bool, VmErrorKind> {
@@ -72,45 +62,45 @@ pub(crate) fn is_proper_list(val: &Val) -> Result<bool, VmErrorKind> {
     }
 }
 
-fn cons_fn(_vm: &Vm, args: &[Val]) -> Result<Val, VmErrorKind> {
+fn cons_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [car, cdr] = exact_args::<2>(args)?;
     Ok(Val::pair(car.clone(), cdr.clone()))
 }
 
-fn car_fn(_vm: &Vm, args: &[Val]) -> Result<Val, VmErrorKind> {
+fn car_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [pair_val] = exact_args::<1>(args)?;
-    let pair = expect_pair(pair_val)?;
+    let pair = pair_val.try_as_pair()?;
     Ok(pair.try_borrow()?.car.clone())
 }
 
-fn cdr_fn(_vm: &Vm, args: &[Val]) -> Result<Val, VmErrorKind> {
+fn cdr_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [pair_val] = exact_args::<1>(args)?;
-    let pair = expect_pair(pair_val)?;
+    let pair = pair_val.try_as_pair()?;
     Ok(pair.try_borrow()?.cdr.clone())
 }
 
-fn set_car_fn(_vm: &Vm, args: &[Val]) -> Result<Val, VmErrorKind> {
+fn set_car_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [pair_val, value] = exact_args::<2>(args)?;
-    let pair = expect_pair(pair_val)?;
+    let pair = pair_val.try_as_pair()?;
     pair.try_borrow_mut()?.car = value.clone();
     Ok(pair_val.clone())
 }
 
-fn set_cdr_fn(_vm: &Vm, args: &[Val]) -> Result<Val, VmErrorKind> {
+fn set_cdr_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [pair_val, value] = exact_args::<2>(args)?;
-    let pair = expect_pair(pair_val)?;
+    let pair = pair_val.try_as_pair()?;
     pair.try_borrow_mut()?.cdr = value.clone();
     Ok(pair_val.clone())
 }
 
-fn list_fn(_vm: &Vm, args: &[Val]) -> Result<Val, VmErrorKind> {
+fn list_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     Ok(Val::list(args.iter().cloned()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Vm, builtins::IS_LIST_FN, error::assert_vm_err};
+    use crate::{Vm, builtins::IS_LIST_FN, error::assert_vm_err, val::Pair};
 
     #[test]
     fn pair_accessors_read_car_and_cdr() {
@@ -127,14 +117,8 @@ mod tests {
     fn list_constructor_builds_nil_terminated_pair_chain() {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(list)"), Ok(Val::Nil));
-        assert_eq!(
-            vm.eval_str(r#"(list 1 "two" #true)"#),
-            Ok(Val::list([
-                Val::Int(1),
-                Val::String("two".into()),
-                Val::Bool(true),
-            ]))
-        );
+        let val = vm.eval_str(r#"(list 1 "two" #true)"#).unwrap();
+        assert_eq!(val.formatted(vm.heap()).to_string(), r#"(1 "two" #true)"#);
         assert_eq!(vm.eval_str("(car (list 10 20 30))"), Ok(Val::Int(10)));
         assert_eq!(
             vm.eval_str("(cdr (list 10 20 30))"),
