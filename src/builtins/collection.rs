@@ -1,10 +1,10 @@
 use smol_str::SmolStr;
 
 use crate::{
-    Heap,
+    Heap, Slab,
     builtins::{exact_args, vec::checked_index},
     error::VmErrorKind,
-    val::{SharedMut, Val, function::NativeFunction},
+    val::{Pair, Val, function::NativeFunction},
 };
 
 pub static LEN_FN: NativeFunction = NativeFunction::new(
@@ -45,40 +45,43 @@ pub static CONCAT_FN: NativeFunction = NativeFunction::new(
 
 fn for_each_list_elem(
     val: &Val,
+    pairs: &Slab<Pair>,
     expected_type: &'static str,
     mut f: impl FnMut(&Val),
 ) -> Result<(), VmErrorKind> {
-    let mut slow = val.clone();
-    let mut fast = val.clone();
+    let mut slow = match val {
+        Val::Nil => return Ok(()),
+        Val::Pair(handle) => *handle,
+        _ => {
+            return Err(VmErrorKind::InvalidType {
+                expected: expected_type,
+                actual: *val,
+            });
+        }
+    };
+    let mut fast = slow;
     let mut advance_slow = false;
     loop {
-        match fast {
+        let pair = pairs.get(fast)?;
+        f(&pair.car);
+        match &pair.cdr {
             Val::Nil => return Ok(()),
-            Val::Pair(pair) => {
-                let cdr = {
-                    let borrowed = pair.try_borrow()?;
-                    f(&borrowed.car);
-                    borrowed.cdr.clone()
-                };
-                fast = cdr;
-            }
+            Val::Pair(next) => fast = *next,
             _ => {
                 return Err(VmErrorKind::InvalidType {
                     expected: expected_type,
-                    actual: val.clone(),
+                    actual: *val,
                 });
             }
         }
-        if advance_slow && let Val::Pair(pair) = slow {
-            slow = pair.try_borrow()?.cdr.clone();
+        if advance_slow && let Val::Pair(next) = &pairs.get(slow)?.cdr {
+            slow = *next;
         }
         advance_slow = !advance_slow;
-        if let (Val::Pair(s), Val::Pair(f)) = (&slow, &fast)
-            && SharedMut::ptr_eq(s, f)
-        {
+        if slow == fast {
             return Err(VmErrorKind::InvalidValue {
                 expected: "acyclic list",
-                actual: val.clone(),
+                actual: *val,
             });
         }
     }
@@ -90,15 +93,15 @@ fn len_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
         Val::Nil => 0,
         Val::Pair(_) => {
             let mut len = 0usize;
-            for_each_list_elem(val, "list, vec, or string", |_| len += 1)?;
+            for_each_list_elem(val, &heap.pairs, "list, vec, or string", |_| len += 1)?;
             len
         }
-        Val::Vec(vec) => vec.try_borrow()?.len(),
+        Val::Vec(handle) => heap.vecs.get(*handle)?.len(),
         Val::String(handle) => heap.strings.get(*handle)?.chars().count(),
         _ => {
             return Err(VmErrorKind::InvalidType {
                 expected: "list, vec, or string",
-                actual: val.clone(),
+                actual: *val,
             });
         }
     };
@@ -110,110 +113,107 @@ fn empty_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [val] = exact_args::<1>(args)?;
     let is_empty = match val {
         Val::Nil => true,
-        Val::Pair(_) => false,
-        Val::Vec(vec) => vec.try_borrow()?.is_empty(),
+        Val::Pair(handle) => {
+            heap.pairs.get(*handle)?;
+            false
+        }
+        Val::Vec(handle) => heap.vecs.get(*handle)?.is_empty(),
         Val::String(handle) => heap.strings.get(*handle)?.is_empty(),
         _ => {
             return Err(VmErrorKind::InvalidType {
                 expected: "list, vec, or string",
-                actual: val.clone(),
+                actual: *val,
             });
         }
     };
     Ok(Val::Bool(is_empty))
 }
 
-fn first_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
+fn first_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [val] = exact_args::<1>(args)?;
     match val {
         Val::Nil => Ok(Val::Nil),
-        Val::Pair(pair) => Ok(pair.try_borrow()?.car.clone()),
-        Val::Vec(vec) => Ok(vec.try_borrow()?.first().cloned().unwrap_or(Val::Nil)),
+        Val::Pair(handle) => Ok(heap.pairs.get(*handle)?.car),
+        Val::Vec(handle) => Ok(heap.vecs.get(*handle)?.first().cloned().unwrap_or(Val::Nil)),
         _ => Err(VmErrorKind::InvalidType {
             expected: "list or vec",
-            actual: val.clone(),
+            actual: *val,
         }),
     }
 }
 
-fn last_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
+fn last_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [val] = exact_args::<1>(args)?;
     match val {
         Val::Nil => Ok(Val::Nil),
         Val::Pair(_) => {
             let mut last = Val::Nil;
-            for_each_list_elem(val, "list or vec", |elem| last = elem.clone())?;
+            for_each_list_elem(val, &heap.pairs, "list or vec", |elem| last = *elem)?;
             Ok(last)
         }
-        Val::Vec(vec) => Ok(vec.try_borrow()?.last().cloned().unwrap_or(Val::Nil)),
+        Val::Vec(handle) => Ok(heap.vecs.get(*handle)?.last().cloned().unwrap_or(Val::Nil)),
         _ => Err(VmErrorKind::InvalidType {
             expected: "list or vec",
-            actual: val.clone(),
+            actual: *val,
         }),
     }
 }
 
-fn rest_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
+fn rest_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [val] = exact_args::<1>(args)?;
     match val {
         Val::Nil => Ok(Val::Nil),
-        Val::Pair(pair) => Ok(pair.try_borrow()?.cdr.clone()),
-        Val::Vec(vec) => {
-            let items = vec.try_borrow()?;
-            let tail = items.get(1..).unwrap_or(&[]).to_vec();
-            Ok(Val::Vec(tail.into()))
+        Val::Pair(handle) => Ok(heap.pairs.get(*handle)?.cdr),
+        Val::Vec(handle) => {
+            let tail = heap.vecs.get(*handle)?.get(1..).unwrap_or(&[]).to_vec();
+            Ok(Val::Vec(heap.vecs.insert(tail)?))
         }
         _ => Err(VmErrorKind::InvalidType {
             expected: "list or vec",
-            actual: val.clone(),
+            actual: *val,
         }),
     }
 }
 
-fn nth_list(collection: &Val, index: i64) -> Result<Val, VmErrorKind> {
+fn nth_list(collection: &Val, pairs: &Slab<Pair>, index: i64) -> Result<Val, VmErrorKind> {
     let Ok(target) = usize::try_from(index) else {
         let mut len = 0usize;
-        for_each_list_elem(collection, "list, vec, or string", |_| len += 1)?;
+        for_each_list_elem(collection, pairs, "list, vec, or string", |_| len += 1)?;
         return Err(VmErrorKind::IndexOutOfBounds { index, len });
     };
 
-    let mut slow = collection.clone();
-    let mut fast = collection.clone();
+    let Val::Pair(mut slow) = *collection else {
+        unreachable!("nth_list called with non-pair");
+    };
+    let mut fast = slow;
     let mut advance_slow = false;
     let mut steps = 0usize;
     loop {
-        match fast {
+        let pair = pairs.get(fast)?;
+        if steps == target {
+            return Ok(pair.car);
+        }
+        steps += 1;
+        match &pair.cdr {
             Val::Nil => {
                 return Err(VmErrorKind::IndexOutOfBounds { index, len: steps });
             }
-            Val::Pair(pair) => {
-                let cdr = {
-                    let borrowed = pair.try_borrow()?;
-                    if steps == target {
-                        return Ok(borrowed.car.clone());
-                    }
-                    borrowed.cdr.clone()
-                };
-                steps += 1;
-                fast = cdr;
-            }
+            Val::Pair(next) => fast = *next,
             _ => {
                 return Err(VmErrorKind::InvalidType {
                     expected: "list, vec, or string",
-                    actual: collection.clone(),
+                    actual: *collection,
                 });
             }
         }
-        if advance_slow && let Val::Pair(pair) = slow {
-            slow = pair.try_borrow()?.cdr.clone();
+        if advance_slow && let Val::Pair(next) = &pairs.get(slow)?.cdr {
+            slow = *next;
         }
         advance_slow = !advance_slow;
-        if let (Val::Pair(s), Val::Pair(f)) = (&slow, &fast)
-            && SharedMut::ptr_eq(s, f)
-        {
+        if slow == fast {
             return Err(VmErrorKind::InvalidValue {
                 expected: "acyclic list",
-                actual: collection.clone(),
+                actual: *collection,
             });
         }
     }
@@ -224,11 +224,11 @@ fn nth_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let index = index_val.try_as_int()?;
     match collection {
         Val::Nil => Err(VmErrorKind::IndexOutOfBounds { index, len: 0 }),
-        Val::Pair(_) => nth_list(collection, index),
-        Val::Vec(vec) => {
-            let items = vec.try_borrow()?;
+        Val::Pair(_) => nth_list(collection, &heap.pairs, index),
+        Val::Vec(handle) => {
+            let items = heap.vecs.get(*handle)?;
             let idx = checked_index(index, items.len())?;
-            Ok(items[idx].clone())
+            Ok(items[idx])
         }
         Val::String(handle) => {
             let s = heap.strings.get(*handle)?;
@@ -246,34 +246,34 @@ fn nth_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
         }
         _ => Err(VmErrorKind::InvalidType {
             expected: "list, vec, or string",
-            actual: collection.clone(),
+            actual: *collection,
         }),
     }
 }
 
-fn concat_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
+fn concat_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let Some((first, rest)) = args.split_first() else {
         return Ok(Val::Nil);
     };
     match first {
-        Val::Vec(first_vec) => {
-            let mut result = first_vec.try_borrow()?.clone();
+        Val::Vec(first_handle) => {
+            let mut result = heap.vecs.get(*first_handle)?.clone();
             for arg in rest {
-                let vec = arg.try_as_vec()?;
-                result.extend(vec.try_borrow()?.iter().cloned());
+                let vec = arg.try_as_vec(&heap.vecs)?;
+                result.extend(vec.iter().cloned());
             }
-            Ok(Val::Vec(result.into()))
+            Ok(Val::Vec(heap.vecs.insert(result)?))
         }
         Val::Nil | Val::Pair(_) => {
             let mut result = Vec::new();
             for arg in args {
-                for_each_list_elem(arg, "list", |elem| result.push(elem.clone()))?;
+                for_each_list_elem(arg, &heap.pairs, "list", |elem| result.push(*elem))?;
             }
-            Ok(Val::list(result))
+            Ok(Val::list(&mut heap.pairs, result)?)
         }
         _ => Err(VmErrorKind::InvalidType {
             expected: "list or vec",
-            actual: first.clone(),
+            actual: *first,
         }),
     }
 }
@@ -281,11 +281,7 @@ fn concat_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        Vm,
-        error::assert_vm_err,
-        val::{Pair, SharedMut},
-    };
+    use crate::{Vm, error::assert_vm_err};
 
     #[test]
     fn collection_length_counts_list_vec_and_unicode_string_elements() {
@@ -330,10 +326,8 @@ mod tests {
         assert_eq!(vm.eval_str("(first (list))"), Ok(Val::Nil));
         assert_eq!(vm.eval_str("(last (list 10 20 30))"), Ok(Val::Int(30)));
         assert_eq!(vm.eval_str("(last (list))"), Ok(Val::Nil));
-        assert_eq!(
-            vm.eval_str("(rest (list 10 20 30))"),
-            Ok(Val::list([Val::Int(20), Val::Int(30)]))
-        );
+        let rest = vm.eval_str("(rest (list 10 20 30))").unwrap();
+        assert_eq!(rest.formatted(vm.heap()).to_string(), "(20 30)");
         assert_eq!(vm.eval_str("(rest (list 10))"), Ok(Val::Nil));
         assert_eq!(vm.eval_str("(rest (list))"), Ok(Val::Nil));
 
@@ -341,49 +335,38 @@ mod tests {
         assert_eq!(vm.eval_str("(first (vec))"), Ok(Val::Nil));
         assert_eq!(vm.eval_str("(last (vec 10 20 30))"), Ok(Val::Int(30)));
         assert_eq!(vm.eval_str("(last (vec))"), Ok(Val::Nil));
-        assert_eq!(
-            vm.eval_str("(rest (vec 10 20 30))"),
-            Ok(Val::Vec(vec![Val::Int(20), Val::Int(30)].into()))
-        );
-        assert_eq!(vm.eval_str("(rest (vec 10))"), Ok(Val::Vec(vec![].into())));
-        assert_eq!(vm.eval_str("(rest (vec))"), Ok(Val::Vec(vec![].into())));
+        let rest = vm.eval_str("(rest (vec 10 20 30))").unwrap();
+        assert_eq!(rest.formatted(vm.heap()).to_string(), "(vec 20 30)");
+        let rest = vm.eval_str("(rest (vec 10))").unwrap();
+        assert_eq!(rest.formatted(vm.heap()).to_string(), "(vec)");
+        let rest = vm.eval_str("(rest (vec))").unwrap();
+        assert_eq!(rest.formatted(vm.heap()).to_string(), "(vec)");
     }
 
     #[test]
     fn concat_joins_collections_of_matching_kind_into_new_copy() {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(concat)"), Ok(Val::Nil));
-        assert_eq!(
-            vm.eval_str("(concat (list 1 2) (list) (list 3 4))"),
-            Ok(Val::list([
-                Val::Int(1),
-                Val::Int(2),
-                Val::Int(3),
-                Val::Int(4),
-            ]))
-        );
-        assert_eq!(
-            vm.eval_str("(concat (list) (list 1 2))"),
-            Ok(Val::list([Val::Int(1), Val::Int(2)]))
-        );
-        assert_eq!(
-            vm.eval_str(
+        let joined = vm
+            .eval_str("(concat (list 1 2) (list) (list 3 4))")
+            .unwrap();
+        assert_eq!(joined.formatted(vm.heap()).to_string(), "(1 2 3 4)");
+        let joined = vm.eval_str("(concat (list) (list 1 2))").unwrap();
+        assert_eq!(joined.formatted(vm.heap()).to_string(), "(1 2)");
+        let copied = vm
+            .eval_str(
                 "
                 (define a (list 1))
                 (define b (list 2))
                 (define c (concat a b))
                 (set-car! b 99)
                 c
-                "
-            ),
-            Ok(Val::list([Val::Int(1), Val::Int(2)]))
-        );
-        assert_eq!(
-            vm.eval_str("(concat (vec 1 2) (vec) (vec 3 4))"),
-            Ok(Val::Vec(
-                vec![Val::Int(1), Val::Int(2), Val::Int(3), Val::Int(4)].into()
-            ))
-        );
+                ",
+            )
+            .unwrap();
+        assert_eq!(copied.formatted(vm.heap()).to_string(), "(1 2)");
+        let joined_vec = vm.eval_str("(concat (vec 1 2) (vec) (vec 3 4))").unwrap();
+        assert_eq!(joined_vec.formatted(vm.heap()).to_string(), "(vec 1 2 3 4)");
     }
 
     #[test]
@@ -398,16 +381,17 @@ mod tests {
         );
         assert_vm_err!(
             vm.eval_str("(concat (list 1) (vec 2))"),
-            VmErrorKind::InvalidType {
+            matches VmErrorKind::InvalidType {
                 expected: "list",
-                actual: Val::Vec(vec![Val::Int(2)].into()),
+                actual: Val::Vec(_),
             }
         );
+        let err = vm.eval_str("(concat (vec 1) (list 2))").unwrap_err();
         assert_vm_err!(
-            vm.eval_str("(concat (vec 1) (list 2))"),
-            VmErrorKind::InvalidType {
+            Err::<Val, _>(err),
+            matches VmErrorKind::InvalidType {
                 expected: "vec",
-                actual: Val::list([Val::Int(2)]),
+                actual: Val::Pair(_),
             }
         );
         assert_vm_err!(
@@ -477,23 +461,23 @@ mod tests {
         let mut vm = Vm::new();
         assert_vm_err!(
             vm.eval_str("(len (cons 1 2))"),
-            VmErrorKind::InvalidType {
+            matches VmErrorKind::InvalidType {
                 expected: "list, vec, or string",
-                actual: Val::pair(Val::Int(1), Val::Int(2)),
+                actual: Val::Pair(_),
             }
         );
         assert_vm_err!(
             vm.eval_str("(last (cons 1 2))"),
-            VmErrorKind::InvalidType {
+            matches VmErrorKind::InvalidType {
                 expected: "list or vec",
-                actual: Val::pair(Val::Int(1), Val::Int(2)),
+                actual: Val::Pair(_),
             }
         );
         assert_vm_err!(
             vm.eval_str("(nth (cons 1 2) 1)"),
-            VmErrorKind::InvalidType {
+            matches VmErrorKind::InvalidType {
                 expected: "list, vec, or string",
-                actual: Val::pair(Val::Int(1), Val::Int(2)),
+                actual: Val::Pair(_),
             }
         );
 
@@ -526,50 +510,6 @@ mod tests {
                 expected: "acyclic list",
                 ..
             }
-        );
-    }
-
-    #[test]
-    fn mutably_borrowed_collection_returns_borrow_conflict() {
-        let mut vm = Vm::new();
-
-        let vec = SharedMut::new(vec![Val::Int(1)]);
-        let vec_val = Val::Vec(vec.clone());
-        let _vec_guard = vec.borrow_mut();
-        assert_vm_err!(
-            vm.eval(Val::NativeFunction(&LEN_FN), [vec_val]),
-            VmErrorKind::BorrowConflict
-        );
-
-        let pair = SharedMut::new(Pair::new(Val::Int(1), Val::Nil));
-        let pair_val = Val::Pair(pair.clone());
-        let _pair_guard = pair.borrow_mut();
-        assert_vm_err!(
-            vm.eval(Val::NativeFunction(&LEN_FN), [pair_val.clone()]),
-            VmErrorKind::BorrowConflict
-        );
-        assert_vm_err!(
-            vm.eval(Val::NativeFunction(&FIRST_FN), [pair_val.clone()]),
-            VmErrorKind::BorrowConflict
-        );
-        assert_vm_err!(
-            vm.eval(Val::NativeFunction(&LAST_FN), [pair_val.clone()]),
-            VmErrorKind::BorrowConflict
-        );
-        assert_vm_err!(
-            vm.eval(Val::NativeFunction(&REST_FN), [pair_val.clone()]),
-            VmErrorKind::BorrowConflict
-        );
-        assert_vm_err!(
-            vm.eval(
-                Val::NativeFunction(&NTH_FN),
-                [pair_val.clone(), Val::Int(0)]
-            ),
-            VmErrorKind::BorrowConflict
-        );
-        assert_vm_err!(
-            vm.eval(Val::NativeFunction(&CONCAT_FN), [pair_val]),
-            VmErrorKind::BorrowConflict
         );
     }
 }

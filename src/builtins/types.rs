@@ -120,9 +120,9 @@ fn is_pair_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     Ok(Val::Bool(matches!(val, Val::Pair(_))))
 }
 
-fn is_list_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
+fn is_list_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [val] = exact_args::<1>(args)?;
-    Ok(Val::Bool(is_proper_list(val)?))
+    Ok(Val::Bool(is_proper_list(val, &heap.pairs)?))
 }
 
 fn is_vec_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
@@ -172,7 +172,7 @@ fn int_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
             if !truncated.is_finite() {
                 return Err(VmErrorKind::InvalidValue {
                     expected: "finite float",
-                    actual: val.clone(),
+                    actual: *val,
                 });
             }
             if truncated < (i64::MIN as f64) || truncated >= 9_223_372_036_854_775_808.0 {
@@ -187,12 +187,12 @@ fn int_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
                 .map(Val::Int)
                 .map_err(|_| VmErrorKind::InvalidValue {
                     expected: "integer string",
-                    actual: val.clone(),
+                    actual: *val,
                 })
         }
         _ => Err(VmErrorKind::InvalidType {
             expected: "number or string",
-            actual: val.clone(),
+            actual: *val,
         }),
     }
 }
@@ -209,12 +209,12 @@ fn float_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
                 .map(Val::Float)
                 .map_err(|_| VmErrorKind::InvalidValue {
                     expected: "float string",
-                    actual: val.clone(),
+                    actual: *val,
                 })
         }
         _ => Err(VmErrorKind::InvalidType {
             expected: "number or string",
-            actual: val.clone(),
+            actual: *val,
         }),
     }
 }

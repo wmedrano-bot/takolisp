@@ -1,10 +1,10 @@
 use std::collections::HashSet;
 
 use crate::{
-    Heap,
+    Handle, Heap,
     builtins::exact_args,
     error::VmErrorKind,
-    val::{Shared, SharedMut, Val, function::NativeFunction},
+    val::{Pair, Val, function::NativeFunction},
 };
 
 pub static PLUS_FN: NativeFunction = NativeFunction::new(
@@ -102,7 +102,7 @@ fn plus_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
             _ => {
                 return Err(VmErrorKind::InvalidType {
                     expected: "number",
-                    actual: arg.clone(),
+                    actual: *arg,
                 });
             }
         }
@@ -121,7 +121,7 @@ fn number_as_float(value: &Val) -> Result<f64, VmErrorKind> {
         Val::Float(value) => Ok(*value),
         _ => Err(VmErrorKind::InvalidType {
             expected: "number",
-            actual: value.clone(),
+            actual: *value,
         }),
     }
 }
@@ -141,7 +141,7 @@ fn minus_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
         };
     }
 
-    let mut total = first.clone();
+    let mut total = *first;
     for arg in rest {
         total = match (&total, arg) {
             (Val::Int(lhs), Val::Int(rhs)) => {
@@ -241,7 +241,7 @@ fn abs_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
         Val::Float(x) => Ok(Val::Float(x.abs())),
         _ => Err(VmErrorKind::InvalidType {
             expected: "number",
-            actual: val.clone(),
+            actual: *val,
         }),
     }
 }
@@ -269,7 +269,7 @@ fn extremum_fn(
         }
     }
 
-    Ok(best.clone())
+    Ok(*best)
 }
 
 fn min_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
@@ -332,26 +332,48 @@ fn vals_equal_atom(heap: &Heap, lhs: &Val, rhs: &Val) -> Result<bool, VmErrorKin
             let rhs = heap.strings.get(*b)?;
             Ok(lhs == rhs)
         }
+        (Val::BytecodeFunction(a), Val::BytecodeFunction(b)) => {
+            heap.bytecode_functions.get(*a)?;
+            if a == b {
+                return Ok(true);
+            }
+            heap.bytecode_functions.get(*b)?;
+            Ok(false)
+        }
+        (Val::ClosureFunction(a), Val::ClosureFunction(b)) => {
+            heap.closure_functions.get(*a)?;
+            if a == b {
+                return Ok(true);
+            }
+            heap.closure_functions.get(*b)?;
+            Ok(false)
+        }
         _ => Ok(lhs == rhs),
     }
+}
+
+#[derive(Eq, Hash, PartialEq)]
+enum VisitedKey {
+    Pair(Handle<Pair>, Handle<Pair>),
+    Vec(Handle<Vec<Val>>, Handle<Vec<Val>>),
 }
 
 fn vals_equal_rec(
     heap: &Heap,
     lhs: &Val,
     rhs: &Val,
-    visited: &mut HashSet<(usize, usize)>,
+    visited: &mut HashSet<VisitedKey>,
 ) -> Result<bool, VmErrorKind> {
     match (lhs, rhs) {
         (Val::Vec(a), Val::Vec(b)) => {
-            if SharedMut::ptr_eq(a, b) {
+            let a_items = heap.vecs.get(*a)?;
+            if a == b {
                 return Ok(true);
             }
-            if !visited.insert((SharedMut::ptr_addr(a), SharedMut::ptr_addr(b))) {
+            let b_items = heap.vecs.get(*b)?;
+            if !visited.insert(VisitedKey::Vec(*a, *b)) {
                 return Ok(true);
             }
-            let a_items = a.try_borrow()?.clone();
-            let b_items = b.try_borrow()?.clone();
             if a_items.len() != b_items.len() {
                 return Ok(false);
             }
@@ -363,32 +385,26 @@ fn vals_equal_rec(
             Ok(true)
         }
         (Val::Pair(a), Val::Pair(b)) => {
-            let mut cur_a = a.clone();
-            let mut cur_b = b.clone();
+            let mut cur_a = *a;
+            let mut cur_b = *b;
             loop {
-                if SharedMut::ptr_eq(&cur_a, &cur_b) {
+                let a_ref = heap.pairs.get(cur_a)?;
+                if cur_a == cur_b {
                     return Ok(true);
                 }
-                if !visited.insert((SharedMut::ptr_addr(&cur_a), SharedMut::ptr_addr(&cur_b))) {
+                let b_ref = heap.pairs.get(cur_b)?;
+                if !visited.insert(VisitedKey::Pair(cur_a, cur_b)) {
                     return Ok(true);
                 }
-                let (a_car, a_cdr) = {
-                    let a_ref = cur_a.try_borrow()?;
-                    (a_ref.car.clone(), a_ref.cdr.clone())
-                };
-                let (b_car, b_cdr) = {
-                    let b_ref = cur_b.try_borrow()?;
-                    (b_ref.car.clone(), b_ref.cdr.clone())
-                };
-                if !vals_equal_rec(heap, &a_car, &b_car, visited)? {
+                if !vals_equal_rec(heap, &a_ref.car, &b_ref.car, visited)? {
                     return Ok(false);
                 }
-                match (a_cdr, b_cdr) {
+                match (&a_ref.cdr, &b_ref.cdr) {
                     (Val::Pair(next_a), Val::Pair(next_b)) => {
-                        cur_a = next_a;
-                        cur_b = next_b;
+                        cur_a = *next_a;
+                        cur_b = *next_b;
                     }
-                    (other_a, other_b) => return vals_equal_rec(heap, &other_a, &other_b, visited),
+                    (other_a, other_b) => return vals_equal_rec(heap, other_a, other_b, visited),
                 }
             }
         }
@@ -437,11 +453,11 @@ fn eq_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
         (Val::Float(a), Val::Float(b)) => a == b,
         (Val::Symbol(a), Val::Symbol(b)) => a == b,
         (Val::String(a), Val::String(b)) => a == b,
-        (Val::Pair(a), Val::Pair(b)) => SharedMut::ptr_eq(a, b),
-        (Val::Vec(a), Val::Vec(b)) => SharedMut::ptr_eq(a, b),
+        (Val::Pair(a), Val::Pair(b)) => a == b,
+        (Val::Vec(a), Val::Vec(b)) => a == b,
         (Val::NativeFunction(a), Val::NativeFunction(b)) => std::ptr::eq(*a, *b),
-        (Val::BytecodeFunction(a), Val::BytecodeFunction(b)) => Shared::ptr_eq(a, b),
-        (Val::ClosureFunction(a), Val::ClosureFunction(b)) => Shared::ptr_eq(a, b),
+        (Val::BytecodeFunction(a), Val::BytecodeFunction(b)) => a == b,
+        (Val::ClosureFunction(a), Val::ClosureFunction(b)) => a == b,
         _ => false,
     };
     Ok(Val::Bool(same))
@@ -607,32 +623,33 @@ mod tests {
     #[test]
     fn closures_compare_equal_only_by_identity() {
         let mut vm = Vm::new();
-        assert_eq!(
-            vm.eval_str(
+        let res = vm
+            .eval_str(
                 "
                 (define (make x) (lambda () x))
                 (define f (make 1))
                 (define g (make 1))
                 (list (eq? f f) (eq? f g) (= f f) (= f g))
-                "
-            ),
-            Ok(Val::list([
-                Val::Bool(true),
-                Val::Bool(false),
-                Val::Bool(true),
-                Val::Bool(false),
-            ]))
-        );
+                ",
+            )
+            .unwrap();
         assert_eq!(
-            vm.eval_str(
+            res.formatted(vm.heap()).to_string(),
+            "(#true #false #true #false)"
+        );
+        let self_ref_res = vm
+            .eval_str(
                 "
                 (let ((v (vec)))
                   (define self-ref (lambda () v))
                   (vec-push! v self-ref)
                   (list (= self-ref self-ref) (eq? self-ref self-ref)))
-                "
-            ),
-            Ok(Val::list([Val::Bool(true), Val::Bool(true)]))
+                ",
+            )
+            .unwrap();
+        assert_eq!(
+            self_ref_res.formatted(vm.heap()).to_string(),
+            "(#true #true)"
         );
     }
 
@@ -648,17 +665,22 @@ mod tests {
     #[test]
     fn structural_equality_compares_pairs_and_nested_numbers() {
         let mut vm = Vm::new();
-        let list_a = Val::list([Val::Int(1), Val::Int(2)]);
-        let list_b = Val::list([Val::Int(1), Val::Float(2.0)]);
-        let list_c = Val::list([Val::Int(1), Val::Int(3)]);
-        let vec_a = Val::Vec(vec![Val::Int(1), Val::Int(2)].into());
+        let list_a = Val::list(&mut vm.heap_mut().pairs, [Val::Int(1), Val::Int(2)]).unwrap();
+        let list_b = Val::list(&mut vm.heap_mut().pairs, [Val::Int(1), Val::Float(2.0)]).unwrap();
+        let list_c = Val::list(&mut vm.heap_mut().pairs, [Val::Int(1), Val::Int(3)]).unwrap();
+        let vec_a = Val::Vec(
+            vm.heap_mut()
+                .vecs
+                .insert(vec![Val::Int(1), Val::Int(2)])
+                .unwrap(),
+        );
 
         assert_eq!(
-            vm.eval(Val::NativeFunction(&EQUAL_FN), [list_a.clone(), list_b]),
+            vm.eval(Val::NativeFunction(&EQUAL_FN), [list_a, list_b]),
             Ok(Val::Bool(true))
         );
         assert_eq!(
-            vm.eval(Val::NativeFunction(&EQUAL_FN), [list_a.clone(), list_c]),
+            vm.eval(Val::NativeFunction(&EQUAL_FN), [list_a, list_c]),
             Ok(Val::Bool(false))
         );
         assert_eq!(
@@ -670,14 +692,11 @@ mod tests {
     #[test]
     fn identity_equality_distinguishes_distinct_pair_allocations() {
         let mut vm = Vm::new();
-        let list_a = Val::list([Val::Int(1), Val::Int(2)]);
-        let list_b = Val::list([Val::Int(1), Val::Int(2)]);
+        let list_a = Val::list(&mut vm.heap_mut().pairs, [Val::Int(1), Val::Int(2)]).unwrap();
+        let list_b = Val::list(&mut vm.heap_mut().pairs, [Val::Int(1), Val::Int(2)]).unwrap();
 
         assert_eq!(
-            vm.eval(
-                Val::NativeFunction(&EQ_FN),
-                [list_a.clone(), list_a.clone()]
-            ),
+            vm.eval(Val::NativeFunction(&EQ_FN), [list_a, list_a]),
             Ok(Val::Bool(true))
         );
         assert_eq!(
@@ -688,27 +707,37 @@ mod tests {
 
     #[test]
     fn cyclic_pairs_compare_for_equality_without_recursing_infinitely() {
-        use crate::val::Pair;
-
         let mut vm = Vm::new();
-        let cyc1 = SharedMut::new(Pair::new(Val::Int(1), Val::Nil));
-        cyc1.borrow_mut().cdr = Val::Pair(cyc1.clone());
-        let cyc2 = SharedMut::new(Pair::new(Val::Int(1), Val::Nil));
-        cyc2.borrow_mut().cdr = Val::Pair(cyc2.clone());
-        let cyc3 = SharedMut::new(Pair::new(Val::Int(2), Val::Nil));
-        cyc3.borrow_mut().cdr = Val::Pair(cyc3.clone());
+        let cyc1 = vm
+            .heap_mut()
+            .pairs
+            .insert(Pair::new(Val::Int(1), Val::Nil))
+            .unwrap();
+        vm.heap_mut().pairs.get_mut(cyc1).unwrap().cdr = Val::Pair(cyc1);
+        let cyc2 = vm
+            .heap_mut()
+            .pairs
+            .insert(Pair::new(Val::Int(1), Val::Nil))
+            .unwrap();
+        vm.heap_mut().pairs.get_mut(cyc2).unwrap().cdr = Val::Pair(cyc2);
+        let cyc3 = vm
+            .heap_mut()
+            .pairs
+            .insert(Pair::new(Val::Int(2), Val::Nil))
+            .unwrap();
+        vm.heap_mut().pairs.get_mut(cyc3).unwrap().cdr = Val::Pair(cyc3);
 
         assert_eq!(
             vm.eval(
                 Val::NativeFunction(&EQUAL_FN),
-                [Val::Pair(cyc1.clone()), Val::Pair(cyc1.clone())]
+                [Val::Pair(cyc1), Val::Pair(cyc1)]
             ),
             Ok(Val::Bool(true))
         );
         assert_eq!(
             vm.eval(
                 Val::NativeFunction(&EQUAL_FN),
-                [Val::Pair(cyc1.clone()), Val::Pair(cyc2)]
+                [Val::Pair(cyc1), Val::Pair(cyc2)]
             ),
             Ok(Val::Bool(true))
         );

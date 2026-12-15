@@ -2,9 +2,9 @@ use annotate_snippets::{AnnotationKind, Level, Renderer, Snippet};
 use smol_str::SmolStr;
 
 use crate::{
-    InvalidHandle, SlabOverflow, Vm,
+    Heap, InvalidHandle, SlabOverflow, Vm,
     compiler::CompilerError,
-    val::{BorrowError, BorrowMutError, Symbol, SymbolTable, Val},
+    val::{BorrowError, BorrowMutError, Symbol, SymbolTable, Val, function::BytecodeFunction},
 };
 
 #[derive(Debug, PartialEq)]
@@ -90,19 +90,32 @@ pub struct StackFrame {
 }
 
 impl StackFrame {
-    pub fn module(&self) -> Option<&crate::ModuleId> {
+    pub fn module<'a>(&self, heap: &'a Heap) -> Option<&'a crate::ModuleId> {
         match &self.func {
-            Val::BytecodeFunction(func) => Some(func.module()),
-            Val::ClosureFunction(func) => Some(func.bytecode.module()),
+            Val::BytecodeFunction(handle) => heap
+                .bytecode_functions
+                .get(*handle)
+                .ok()
+                .map(BytecodeFunction::module),
+            Val::ClosureFunction(handle) => {
+                let closure = heap.closure_functions.get(*handle).ok()?;
+                heap.bytecode_functions
+                    .get(closure.bytecode)
+                    .ok()
+                    .map(BytecodeFunction::module)
+            }
             _ => None,
         }
     }
 
     fn fmt_with(&self, f: &mut std::fmt::Formatter<'_>, vm: Option<&Vm>) -> std::fmt::Result {
-        self.func.fmt_display(f, vm.map(Vm::heap))?;
-        if let Some(module) = self.module() {
+        let heap = vm.map(Vm::heap);
+        self.func.fmt_display(f, heap)?;
+        if let Some(heap) = heap
+            && let Some(module) = self.module(heap)
+        {
             f.write_str(" (")?;
-            module.fmt_with(f, vm.map(|vm| &vm.heap().symbols))?;
+            module.fmt_with(f, Some(&heap.symbols))?;
             f.write_str(")")?;
         }
         Ok(())
@@ -315,6 +328,7 @@ impl From<CompilerError> for VmErrorKind {
                 existing,
                 new,
             },
+            CompilerError::HeapOverflow => VmErrorKind::HeapOverflow,
             CompilerError::NotImplemented(what) => VmErrorKind::NotImplemented(what),
         }
     }
@@ -416,49 +430,61 @@ mod tests {
 
     #[test]
     fn arity_mismatch_is_readable() {
+        let mut vm = Vm::new();
         let anon_fn = Val::BytecodeFunction(
-            BytecodeFunctionBuilder {
-                module: ModuleId::internal(symbol!("test")),
-                ..Default::default()
-            }
-            .build()
-            .into(),
+            vm.heap_mut()
+                .bytecode_functions
+                .insert(
+                    BytecodeFunctionBuilder {
+                        module: ModuleId::internal(symbol!("test")),
+                        ..Default::default()
+                    }
+                    .build(),
+                )
+                .unwrap(),
         );
         let named_fn = Val::BytecodeFunction(
-            BytecodeFunctionBuilder {
-                module: ModuleId::internal(symbol!("test")),
-                name: Some(symbol!("add")),
-                parameters: vec![symbol!("a"), symbol!("b")],
-                ..Default::default()
-            }
-            .build()
-            .into(),
+            vm.heap_mut()
+                .bytecode_functions
+                .insert(
+                    BytecodeFunctionBuilder {
+                        module: ModuleId::internal(symbol!("test")),
+                        name: Some(symbol!("add")),
+                        parameters: vec![symbol!("a"), symbol!("b")],
+                        ..Default::default()
+                    }
+                    .build(),
+                )
+                .unwrap(),
         );
 
         assert_eq!(
-            VmErrorKind::ArityMismatch {
-                func: anon_fn.clone(),
+            VmError::from(VmErrorKind::ArityMismatch {
+                func: anon_fn,
                 expected: 0,
                 actual: 1,
-            }
+            })
+            .formatted(&vm)
             .to_string(),
             "#<fn>: expected 0 arguments, got 1"
         );
         assert_eq!(
-            VmErrorKind::ArityMismatch {
+            VmError::from(VmErrorKind::ArityMismatch {
                 func: anon_fn,
                 expected: 1,
                 actual: 0,
-            }
+            })
+            .formatted(&vm)
             .to_string(),
             "#<fn>: expected 1 argument, got 0"
         );
         assert_eq!(
-            VmErrorKind::ArityMismatch {
+            VmError::from(VmErrorKind::ArityMismatch {
                 func: named_fn,
                 expected: 2,
                 actual: 3,
-            }
+            })
+            .formatted(&vm)
             .to_string(),
             "#<fn add>: expected 2 arguments, got 3"
         );
@@ -554,12 +580,7 @@ mod tests {
         vm.eval_str_in(math_mod.clone(), "(define (boom) (/ 1 0))")
             .unwrap();
         let boom_sym = symbol!("boom");
-        let boom = vm
-            .module(&math_mod)
-            .unwrap()
-            .get(&boom_sym)
-            .unwrap()
-            .clone();
+        let boom = *vm.module(&math_mod).unwrap().get(&boom_sym).unwrap();
         vm.module_or_init(&crate::ModuleId::USER)
             .insert(boom_sym, boom);
 
@@ -585,8 +606,8 @@ mod tests {
             "  4: #<fn outer> (user)\n",
             "  5: #<fn> (user)",
         );
-        assert_eq!(err.to_string(), expected);
         assert_eq!(err.formatted(&vm).to_string(), expected);
+        assert!(err.to_string().contains("#<fn#"));
     }
 
     #[test]
@@ -630,5 +651,6 @@ mod tests {
             )
         );
         assert!(err.to_string().contains("#<symbol#"));
+        assert!(err.to_string().contains("#<fn#"));
     }
 }

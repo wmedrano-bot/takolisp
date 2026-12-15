@@ -106,8 +106,7 @@ impl Vm {
     ) -> Result<Val, VmError> {
         // 1. Set up stack
         self.stack.clear();
-        self.stack
-            .extend(std::iter::once(func_val.clone()).chain(args));
+        self.stack.extend(std::iter::once(func_val).chain(args));
 
         // 2. Set up call frame with synthesized instruction that evaluates function.
         let instructions = [Instruction::Eval(self.stack.len() - 1)].into();
@@ -159,7 +158,7 @@ impl Vm {
         self.module_or_init(&module_id);
         let ast = Ast::parse_in(module_id.clone(), &source, &mut self.heap)
             .map_err(|error| VmErrorKind::ParseError { source, error })?;
-        let compiler = Compiler::for_module(module_id, &mut self.modules);
+        let compiler = Compiler::for_module(module_id, &mut self.modules, &mut self.heap);
         let bytecode = if as_module {
             compiler.compile_module(&ast)?
         } else {
@@ -174,21 +173,30 @@ impl Vm {
         source: SmolStr,
         as_module: bool,
     ) -> Result<Val, VmError> {
-        let bytecode = Shared::new(self.compile_source_in(module_id, source, as_module)?);
+        let bytecode = self.compile_source_in(module_id, source, as_module)?;
+        let locals_count = bytecode.locals_count();
+        let module_id = bytecode.module().clone();
+        let instructions = bytecode.instructions().clone();
+        let func_val = Val::BytecodeFunction(
+            self.heap
+                .bytecode_functions
+                .insert(bytecode)
+                .map_err(VmErrorKind::from)?,
+        );
         self.stack.clear();
         let mut call_frames = Vec::with_capacity(64);
         self.stack
-            .extend(std::iter::repeat_n(Val::Undefined, bytecode.locals_count()));
+            .extend(std::iter::repeat_n(Val::Undefined, locals_count));
         call_frames.push(CallFrame {
             kind: FrameKind::Normal,
             return_address: ReturnAddress::Exit,
-            module_id: bytecode.module().clone(),
-            instructions: bytecode.instructions().clone(),
+            module_id,
+            instructions,
             instruction_idx: 0,
             stack_start: 0,
             upvalues: Box::default(),
             open_upvalues: OpenUpvalues::default(),
-            func_val: Val::BytecodeFunction(bytecode),
+            func_val,
         });
         self.run(call_frames)
     }
@@ -236,7 +244,7 @@ impl Vm {
                 .unwrap_or(&Instruction::Return);
             call_frame.instruction_idx += 1;
             match instruction {
-                Instruction::PushConst(val) => self.stack.push(val.clone()),
+                Instruction::PushConst(val) => self.stack.push(*val),
                 Instruction::Define(sym) => {
                     let val = std::mem::take(self.stack.last_mut().ok_or_else(|| {
                         std::hint::cold_path();
@@ -263,14 +271,13 @@ impl Vm {
                         .modules
                         .get(module)
                         .ok_or_else(|| VmErrorKind::ModuleNotFound(module.clone()))?;
-                    let val = mod_ref
+                    let val = *mod_ref
                         .get(sym)
                         .filter(|v| !matches!(v, Val::Undefined))
                         .ok_or_else(|| VmErrorKind::SymbolNotFound {
                             module: module.clone(),
                             name: *sym,
-                        })?
-                        .clone();
+                        })?;
                     self.stack.push(val);
                 }
                 Instruction::LookupLocal(idx) => {
@@ -279,7 +286,7 @@ impl Vm {
                         std::hint::cold_path();
                         VmErrorKind::StackUnderflow
                     })?;
-                    self.stack.push(val.clone());
+                    self.stack.push(*val);
                 }
                 Instruction::LookupUpvalue(idx) => {
                     let upvalue = &*call_frame
@@ -291,15 +298,11 @@ impl Vm {
                         })?
                         .borrow();
                     let val = match upvalue {
-                        Upvalue::Open(idx) => self
-                            .stack
-                            .get(*idx)
-                            .ok_or_else(|| {
-                                std::hint::cold_path();
-                                VmErrorKind::StackUnderflow
-                            })?
-                            .clone(),
-                        Upvalue::Closed(val) => val.clone(),
+                        Upvalue::Open(idx) => *self.stack.get(*idx).ok_or_else(|| {
+                            std::hint::cold_path();
+                            VmErrorKind::StackUnderflow
+                        })?,
+                        Upvalue::Closed(val) => *val,
                     };
                     self.stack.push(val);
                 }
@@ -343,13 +346,15 @@ impl Vm {
                         self.stack.pop();
                     }
                 }
-                Instruction::MakeClosure(bytecode_function) => {
+                Instruction::MakeClosure(bytecode_handle) => {
                     let closure = ClosureFunction::new(
-                        bytecode_function.clone(),
+                        *bytecode_handle,
+                        &self.heap.bytecode_functions,
                         call_frame,
                         self.stack.len(),
                     )?;
-                    self.stack.push(Val::ClosureFunction(Shared::new(closure)));
+                    let handle = self.heap.closure_functions.insert(closure)?;
+                    self.stack.push(Val::ClosureFunction(handle));
                 }
                 Instruction::MarkLoaded(module) => {
                     self.modules
@@ -374,28 +379,28 @@ impl Vm {
                             LoadState::Unloaded => {}
                         }
                     }
-                    let bytecode = Shared::new(
-                        read_file_to_string(path)
-                            .map_err(VmErrorKind::from)
-                            .and_then(|source| {
-                                self.compile_source_in(module_id.clone(), source, true)
-                            })
-                            .map_err(|err| VmErrorKind::ModuleLoadError {
-                                path: path.clone(),
-                                error: Box::new(err),
-                            })?,
-                    );
-                    let func_val = Val::BytecodeFunction(bytecode.clone());
+                    let bytecode = read_file_to_string(path)
+                        .map_err(VmErrorKind::from)
+                        .and_then(|source| self.compile_source_in(module_id.clone(), source, true))
+                        .map_err(|err| VmErrorKind::ModuleLoadError {
+                            path: path.clone(),
+                            error: Box::new(err),
+                        })?;
+                    let locals_count = bytecode.locals_count();
+                    let bytecode_module = bytecode.module().clone();
+                    let instructions = bytecode.instructions().clone();
+                    let func_val =
+                        Val::BytecodeFunction(self.heap.bytecode_functions.insert(bytecode)?);
                     self.module_or_init(&module_id)
                         .set_load_state(LoadState::Loading);
                     let stack_start = self.stack.len();
                     self.stack
-                        .extend(std::iter::repeat_n(Val::Undefined, bytecode.locals_count()));
+                        .extend(std::iter::repeat_n(Val::Undefined, locals_count));
                     let new_call_frame = CallFrame {
                         kind: FrameKind::ModuleImport,
                         return_address: ReturnAddress::Discard,
-                        module_id: bytecode.module().clone(),
-                        instructions: bytecode.instructions().clone(),
+                        module_id: bytecode_module,
+                        instructions,
                         instruction_idx: 0,
                         stack_start,
                         upvalues: Box::default(),
@@ -443,7 +448,7 @@ impl Vm {
             std::hint::cold_path();
             VmErrorKind::StackUnderflow
         })?;
-        let func_val = self.stack[func_idx].clone();
+        let func_val = self.stack[func_idx];
         let (bytecode_function, upvalues) = match &func_val {
             Val::NativeFunction(native_function) => {
                 let args = &self.stack[stack_start..];
@@ -471,16 +476,21 @@ impl Vm {
                     VmErrorKind::StackUnderflow
                 });
             }
-            Val::BytecodeFunction(bytecode_function) => {
+            Val::BytecodeFunction(bytecode_handle) => {
+                let bytecode_function = self.heap.bytecode_functions.get(*bytecode_handle)?;
                 let upvalues = Box::default();
                 (bytecode_function, upvalues)
             }
-            Val::ClosureFunction(closure_function) => {
-                let bytecode_function = &closure_function.bytecode;
+            Val::ClosureFunction(closure_handle) => {
+                let closure_function = self.heap.closure_functions.get(*closure_handle)?;
+                let bytecode_function = self
+                    .heap
+                    .bytecode_functions
+                    .get(closure_function.bytecode)?;
                 let upvalues = closure_function.upvalues.clone();
                 (bytecode_function, upvalues)
             }
-            other => return Err(VmErrorKind::NotCallable(other.clone())),
+            other => return Err(VmErrorKind::NotCallable(*other)),
         };
         bytecode_function.validate_arity(&func_val, n)?;
         self.stack.extend(std::iter::repeat_n(
@@ -638,29 +648,26 @@ mod tests {
     #[test]
     fn bytecode_function_checks_arity_on_eval() {
         let mut vm = Vm::new();
-        let zero_arg_fn = vm.eval_str("(lambda () 1)").unwrap();
         assert_vm_err!(
             vm.eval_str("((lambda () 1) 2)"),
-            VmErrorKind::ArityMismatch {
-                func: zero_arg_fn,
+            matches VmErrorKind::ArityMismatch {
+                func: Val::BytecodeFunction(_),
                 expected: 0,
                 actual: 1,
             }
         );
-        let two_arg_fn = vm.eval_str("(lambda (a b) a)").unwrap();
         assert_vm_err!(
             vm.eval_str("((lambda (a b) a) 1)"),
-            VmErrorKind::ArityMismatch {
-                func: two_arg_fn,
+            matches VmErrorKind::ArityMismatch {
+                func: Val::BytecodeFunction(_),
                 expected: 2,
                 actual: 1,
             }
         );
-        let add_lambda = vm.eval_str("(lambda (a b) (+ a b))").unwrap();
         assert_vm_err!(
             vm.eval_str("((lambda (a b) (+ a b)) 1 2 3)"),
-            VmErrorKind::ArityMismatch {
-                func: add_lambda,
+            matches VmErrorKind::ArityMismatch {
+                func: Val::BytecodeFunction(_),
                 expected: 2,
                 actual: 3,
             }
@@ -680,17 +687,17 @@ mod tests {
 
         let func = vm.eval_str("(lambda (x) x)").unwrap();
         assert_vm_err!(
-            vm.eval(func.clone(), []),
+            vm.eval(func, []),
             VmErrorKind::ArityMismatch {
-                func: func.clone(),
+                func,
                 expected: 1,
                 actual: 0,
             }
         );
         assert_vm_err!(
-            vm.eval(func.clone(), [Val::Int(1), Val::Int(2)]),
+            vm.eval(func, [Val::Int(1), Val::Int(2)]),
             VmErrorKind::ArityMismatch {
-                func: func.clone(),
+                func,
                 expected: 1,
                 actual: 2,
             }
@@ -702,12 +709,16 @@ mod tests {
     fn eval_with_insufficient_stack_returns_stack_underflow() {
         let mut vm = Vm::new();
         let func = Val::BytecodeFunction(
-            BytecodeFunctionBuilder {
-                instructions: vec![Instruction::Eval(1), Instruction::Return],
-                ..Default::default()
-            }
-            .build()
-            .into(),
+            vm.heap_mut()
+                .bytecode_functions
+                .insert(
+                    BytecodeFunctionBuilder {
+                        instructions: vec![Instruction::Eval(1), Instruction::Return],
+                        ..Default::default()
+                    }
+                    .build(),
+                )
+                .unwrap(),
         );
         assert_vm_err!(vm.eval(func, []), VmErrorKind::StackUnderflow);
     }
@@ -720,6 +731,25 @@ mod tests {
             VmErrorKind::NotCallable(Val::Int(42))
         );
         assert_vm_err!(vm.eval_str("(1 2)"), VmErrorKind::NotCallable(Val::Int(1)));
+    }
+
+    #[test]
+    fn evaluating_invalid_function_handles_returns_error() {
+        let mut other = Vm::new();
+        let foreign_fn = other.eval_str("(lambda () 1)").unwrap();
+        let foreign_closure = other.eval_str("((lambda (x) (lambda () x)) 1)").unwrap();
+        let mut vm = Vm::new();
+
+        assert_vm_err!(vm.eval(foreign_fn, []), VmErrorKind::InvalidHandle);
+        assert_eq!(
+            builtins::EQUAL_FN.eval(vm.heap_mut(), &[foreign_fn, foreign_fn]),
+            Err(VmErrorKind::InvalidHandle)
+        );
+        assert_vm_err!(vm.eval(foreign_closure, []), VmErrorKind::InvalidHandle);
+        assert_eq!(
+            builtins::EQUAL_FN.eval(vm.heap_mut(), &[foreign_closure, foreign_closure]),
+            Err(VmErrorKind::InvalidHandle)
+        );
     }
 
     #[test]
@@ -851,8 +881,8 @@ mod tests {
     #[test]
     fn sibling_closures_sharing_mutable_capture_observe_mutations() {
         let mut vm = Vm::new();
-        assert_eq!(
-            vm.eval_str(
+        let res = vm
+            .eval_str(
                 "
                 (define (make-counter start)
                   (let ((state (vec start)))
@@ -872,10 +902,10 @@ mod tests {
                 (inc1)
                 (inc2)
                 (list (get1) (get2))
-                "
-            ),
-            Ok(Val::list([Val::Int(2), Val::Int(11)]))
-        );
+                ",
+            )
+            .unwrap();
+        assert_eq!(res.formatted(vm.heap()).to_string(), "(2 11)");
     }
 
     #[test]
@@ -914,9 +944,9 @@ mod tests {
             .eval_str("((lambda (x) (lambda (y) (+ x y))) 5)")
             .unwrap();
 
-        assert_eq!(vm.eval(add5.clone(), [Val::Int(7)]), Ok(Val::Int(12)));
+        assert_eq!(vm.eval(add5, [Val::Int(7)]), Ok(Val::Int(12)));
         assert_vm_err!(
-            vm.eval(add5.clone(), []),
+            vm.eval(add5, []),
             VmErrorKind::ArityMismatch {
                 func: add5,
                 expected: 1,
@@ -950,81 +980,109 @@ mod tests {
         let mut vm = Vm::new();
 
         // Out-of-bounds local capture in MakeClosure
-        let bad_local_inner = Shared::new(
-            BytecodeFunctionBuilder {
-                captures: vec![UpvalueSource::Local(10)].into(),
-                instructions: vec![Instruction::LookupUpvalue(0), Instruction::Return],
-                ..Default::default()
-            }
-            .build(),
-        );
+        let bad_local_inner = vm
+            .heap_mut()
+            .bytecode_functions
+            .insert(
+                BytecodeFunctionBuilder {
+                    captures: vec![UpvalueSource::Local(10)].into(),
+                    instructions: vec![Instruction::LookupUpvalue(0), Instruction::Return],
+                    ..Default::default()
+                }
+                .build(),
+            )
+            .unwrap();
         let bad_local_outer = Val::BytecodeFunction(
-            BytecodeFunctionBuilder {
-                instructions: vec![
-                    Instruction::MakeClosure(bad_local_inner),
-                    Instruction::Return,
-                ],
-                ..Default::default()
-            }
-            .build()
-            .into(),
+            vm.heap_mut()
+                .bytecode_functions
+                .insert(
+                    BytecodeFunctionBuilder {
+                        instructions: vec![
+                            Instruction::MakeClosure(bad_local_inner),
+                            Instruction::Return,
+                        ],
+                        ..Default::default()
+                    }
+                    .build(),
+                )
+                .unwrap(),
         );
         assert_vm_err!(vm.eval(bad_local_outer, []), VmErrorKind::StackUnderflow);
 
         // Out-of-bounds parent capture in MakeClosure
-        let bad_capture_inner = Shared::new(
-            BytecodeFunctionBuilder {
-                captures: vec![UpvalueSource::Capture(0)].into(),
-                instructions: vec![Instruction::LookupUpvalue(0), Instruction::Return],
-                ..Default::default()
-            }
-            .build(),
-        );
+        let bad_capture_inner = vm
+            .heap_mut()
+            .bytecode_functions
+            .insert(
+                BytecodeFunctionBuilder {
+                    captures: vec![UpvalueSource::Capture(0)].into(),
+                    instructions: vec![Instruction::LookupUpvalue(0), Instruction::Return],
+                    ..Default::default()
+                }
+                .build(),
+            )
+            .unwrap();
         let bad_capture_outer = Val::BytecodeFunction(
-            BytecodeFunctionBuilder {
-                instructions: vec![
-                    Instruction::MakeClosure(bad_capture_inner),
-                    Instruction::Return,
-                ],
-                ..Default::default()
-            }
-            .build()
-            .into(),
+            vm.heap_mut()
+                .bytecode_functions
+                .insert(
+                    BytecodeFunctionBuilder {
+                        instructions: vec![
+                            Instruction::MakeClosure(bad_capture_inner),
+                            Instruction::Return,
+                        ],
+                        ..Default::default()
+                    }
+                    .build(),
+                )
+                .unwrap(),
         );
         assert_vm_err!(vm.eval(bad_capture_outer, []), VmErrorKind::StackUnderflow);
 
         // Out-of-bounds LookupUpvalue
         let bad_lookup = Val::BytecodeFunction(
-            BytecodeFunctionBuilder {
-                instructions: vec![Instruction::LookupUpvalue(0), Instruction::Return],
-                ..Default::default()
-            }
-            .build()
-            .into(),
+            vm.heap_mut()
+                .bytecode_functions
+                .insert(
+                    BytecodeFunctionBuilder {
+                        instructions: vec![Instruction::LookupUpvalue(0), Instruction::Return],
+                        ..Default::default()
+                    }
+                    .build(),
+                )
+                .unwrap(),
         );
         assert_vm_err!(vm.eval(bad_lookup, []), VmErrorKind::StackUnderflow);
 
         // Popping below an open upvalue before Return closes safely without panicking
-        let inner = Shared::new(
-            BytecodeFunctionBuilder {
-                captures: vec![UpvalueSource::Local(0)].into(),
-                instructions: vec![Instruction::LookupUpvalue(0), Instruction::Return],
-                ..Default::default()
-            }
-            .build(),
-        );
+        let inner = vm
+            .heap_mut()
+            .bytecode_functions
+            .insert(
+                BytecodeFunctionBuilder {
+                    captures: vec![UpvalueSource::Local(0)].into(),
+                    instructions: vec![Instruction::LookupUpvalue(0), Instruction::Return],
+                    ..Default::default()
+                }
+                .build(),
+            )
+            .unwrap();
         let pop_below_upvalue = Val::BytecodeFunction(
-            BytecodeFunctionBuilder {
-                parameters: vec![symbol!("x")],
-                instructions: vec![
-                    Instruction::MakeClosure(inner),
-                    Instruction::Pop(10),
-                    Instruction::Return,
-                ],
-                ..Default::default()
-            }
-            .build()
-            .into(),
+            vm.heap_mut()
+                .bytecode_functions
+                .insert(
+                    BytecodeFunctionBuilder {
+                        parameters: vec![symbol!("x")],
+                        instructions: vec![
+                            Instruction::MakeClosure(inner),
+                            Instruction::Pop(10),
+                            Instruction::Return,
+                        ],
+                        ..Default::default()
+                    }
+                    .build(),
+                )
+                .unwrap(),
         );
         assert_vm_err!(
             vm.eval(pop_below_upvalue, [Val::Int(1)]),
@@ -1093,12 +1151,18 @@ mod tests {
             panic!("expected bytecode function");
         };
         let add_and_inc = vm.heap_mut().symbols.intern("add-and-inc");
-        assert_eq!(named_fn.name(), Some(&add_and_inc));
+        assert_eq!(
+            vm.heap().bytecode_functions.get(named_fn).unwrap().name(),
+            Some(&add_and_inc)
+        );
 
         let Val::BytecodeFunction(anon_fn) = vm.eval_str("(lambda () 1)").unwrap() else {
             panic!("expected bytecode function");
         };
-        assert_eq!(anon_fn.name(), None);
+        assert_eq!(
+            vm.heap().bytecode_functions.get(anon_fn).unwrap().name(),
+            None
+        );
     }
 
     #[test]
@@ -1134,7 +1198,10 @@ mod tests {
         let Val::BytecodeFunction(user_fn) = vm.eval_str("(lambda (x) x)").unwrap() else {
             panic!("expected bytecode function");
         };
-        assert_eq!(user_fn.module(), &ModuleId::internal(symbol!("user")));
+        assert_eq!(
+            vm.heap().bytecode_functions.get(user_fn).unwrap().module(),
+            &ModuleId::internal(symbol!("user"))
+        );
 
         let custom_mod = ModuleId::file("lib/math.tl");
         let Val::BytecodeFunction(custom_fn) = vm
@@ -1143,7 +1210,14 @@ mod tests {
         else {
             panic!("expected bytecode function");
         };
-        assert_eq!(custom_fn.module(), &custom_mod);
+        assert_eq!(
+            vm.heap()
+                .bytecode_functions
+                .get(custom_fn)
+                .unwrap()
+                .module(),
+            &custom_mod
+        );
     }
 
     #[test]
@@ -1160,10 +1234,7 @@ mod tests {
             )
             .unwrap();
 
-        assert_eq!(
-            vm.eval(setter_and_adder.clone(), [Val::Int(23)]),
-            Ok(Val::Int(123))
-        );
+        assert_eq!(vm.eval(setter_and_adder, [Val::Int(23)]), Ok(Val::Int(123)));
         assert_eq!(
             vm.module(&math_mod).unwrap().get(&symbol!("saved")),
             Some(&Val::Int(123))
@@ -1226,18 +1297,22 @@ mod tests {
         let mut vm = Vm::new();
         let missing_mod = ModuleId::internal(symbol!("missing"));
         let func = Val::BytecodeFunction(
-            BytecodeFunctionBuilder {
-                module: missing_mod.clone(),
-                instructions: vec![
-                    Instruction::PushConst(Val::Int(42)),
-                    Instruction::Define(symbol!("x")),
-                    Instruction::PushConst(Val::Nil),
-                    Instruction::Return,
-                ],
-                ..Default::default()
-            }
-            .build()
-            .into(),
+            vm.heap_mut()
+                .bytecode_functions
+                .insert(
+                    BytecodeFunctionBuilder {
+                        module: missing_mod.clone(),
+                        instructions: vec![
+                            Instruction::PushConst(Val::Int(42)),
+                            Instruction::Define(symbol!("x")),
+                            Instruction::PushConst(Val::Nil),
+                            Instruction::Return,
+                        ],
+                        ..Default::default()
+                    }
+                    .build(),
+                )
+                .unwrap(),
         );
 
         assert_vm_err!(vm.eval(func, []), VmErrorKind::ModuleNotFound(missing_mod));
@@ -1335,16 +1410,20 @@ mod tests {
         assert!(!vm.module(&file_mod).unwrap().is_loaded());
 
         let func = Val::BytecodeFunction(
-            BytecodeFunctionBuilder {
-                instructions: vec![
-                    Instruction::MarkLoaded(file_mod.clone()),
-                    Instruction::PushConst(Val::Nil),
-                    Instruction::Return,
-                ],
-                ..Default::default()
-            }
-            .build()
-            .into(),
+            vm.heap_mut()
+                .bytecode_functions
+                .insert(
+                    BytecodeFunctionBuilder {
+                        instructions: vec![
+                            Instruction::MarkLoaded(file_mod.clone()),
+                            Instruction::PushConst(Val::Nil),
+                            Instruction::Return,
+                        ],
+                        ..Default::default()
+                    }
+                    .build(),
+                )
+                .unwrap(),
         );
 
         assert_eq!(vm.eval(func, []), Ok(Val::Nil));
@@ -1356,16 +1435,20 @@ mod tests {
         let mut vm = Vm::new();
         let missing_mod = ModuleId::file("lib/missing.tl");
         let func = Val::BytecodeFunction(
-            BytecodeFunctionBuilder {
-                instructions: vec![
-                    Instruction::MarkLoaded(missing_mod.clone()),
-                    Instruction::PushConst(Val::Nil),
-                    Instruction::Return,
-                ],
-                ..Default::default()
-            }
-            .build()
-            .into(),
+            vm.heap_mut()
+                .bytecode_functions
+                .insert(
+                    BytecodeFunctionBuilder {
+                        instructions: vec![
+                            Instruction::MarkLoaded(missing_mod.clone()),
+                            Instruction::PushConst(Val::Nil),
+                            Instruction::Return,
+                        ],
+                        ..Default::default()
+                    }
+                    .build(),
+                )
+                .unwrap(),
         );
 
         assert_vm_err!(vm.eval(func, []), VmErrorKind::ModuleNotFound(missing_mod));
@@ -1433,12 +1516,19 @@ mod tests {
         let mut vm = Vm::new();
         let file_mod = ModuleId::file(&path);
         let func = Val::BytecodeFunction(
-            BytecodeFunctionBuilder {
-                instructions: vec![Instruction::EnsureLoaded(file_mod), Instruction::Return],
-                ..Default::default()
-            }
-            .build()
-            .into(),
+            vm.heap_mut()
+                .bytecode_functions
+                .insert(
+                    BytecodeFunctionBuilder {
+                        instructions: vec![
+                            Instruction::EnsureLoaded(file_mod),
+                            Instruction::Return,
+                        ],
+                        ..Default::default()
+                    }
+                    .build(),
+                )
+                .unwrap(),
         );
         assert_vm_err!(
             vm.eval(func, []),
@@ -1589,12 +1679,11 @@ mod tests {
         let other_mod = ModuleId::internal(symbol!("other"));
         vm.eval_str_in(other_mod.clone(), "(define (boom) (/ 1 0))")
             .unwrap();
-        let boom = vm
+        let boom = *vm
             .module(&other_mod)
             .unwrap()
             .get(&symbol!("boom"))
-            .unwrap()
-            .clone();
+            .unwrap();
         vm.module_or_init(&ModuleId::USER)
             .insert(symbol!("boom"), boom);
 

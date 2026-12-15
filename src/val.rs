@@ -12,10 +12,10 @@ use function::{BytecodeFunction, NativeFunction};
 pub use shared::{BorrowError, BorrowMutError, Shared, SharedMut, SharedRef, SharedRefMut};
 pub use symbol::{Symbol, SymbolTable};
 
-use crate::{Handle, Heap, Slab, error::VmErrorKind, val::function::ClosureFunction};
+use crate::{Handle, Heap, Slab, SlabOverflow, error::VmErrorKind, val::function::ClosureFunction};
 
 /// Contains a value from the Vm.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub enum Val {
     #[default]
     Nil,
@@ -25,15 +25,15 @@ pub enum Val {
     Float(f64),
     String(Handle<SmolStr>),
     Symbol(Symbol),
-    Pair(SharedMut<Pair>),
-    Vec(SharedMut<Vec<Val>>),
+    Pair(Handle<Pair>),
+    Vec(Handle<Vec<Val>>),
     NativeFunction(&'static NativeFunction),
-    BytecodeFunction(Shared<BytecodeFunction>),
-    ClosureFunction(Shared<ClosureFunction>),
+    BytecodeFunction(Handle<BytecodeFunction>),
+    ClosureFunction(Handle<ClosureFunction>),
 }
 
 /// A mutable cons cell holding `car` and `cdr` values.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Pair {
     pub car: Val,
     pub cdr: Val,
@@ -46,11 +46,11 @@ impl Pair {
 }
 
 impl Val {
-    pub fn pair(car: Val, cdr: Val) -> Self {
-        Val::Pair(SharedMut::new(Pair::new(car, cdr)))
+    pub fn pair(pairs: &mut Slab<Pair>, car: Val, cdr: Val) -> Result<Self, SlabOverflow> {
+        Ok(Val::Pair(pairs.insert(Pair::new(car, cdr))?))
     }
 
-    pub fn list<I>(items: I) -> Self
+    pub fn list<I>(pairs: &mut Slab<Pair>, items: I) -> Result<Self, SlabOverflow>
     where
         I: IntoIterator<Item = Val>,
         I::IntoIter: DoubleEndedIterator,
@@ -58,7 +58,7 @@ impl Val {
         items
             .into_iter()
             .rev()
-            .fold(Val::Nil, |cdr, car| Val::pair(car, cdr))
+            .try_fold(Val::Nil, |cdr, car| Val::pair(pairs, car, cdr))
     }
 
     pub fn is_falsey(&self) -> bool {
@@ -73,7 +73,7 @@ impl Val {
                 std::hint::cold_path();
                 Err(VmErrorKind::InvalidType {
                     expected: "int",
-                    actual: self.clone(),
+                    actual: *self,
                 })
             }
         }
@@ -90,35 +90,72 @@ impl Val {
                 std::hint::cold_path();
                 Err(VmErrorKind::InvalidType {
                     expected: "string",
-                    actual: self.clone(),
+                    actual: *self,
                 })
             }
         }
     }
 
     #[inline]
-    pub(crate) fn try_as_pair(&self) -> Result<&SharedMut<Pair>, VmErrorKind> {
+    pub(crate) fn try_as_pair<'a>(&self, pairs: &'a Slab<Pair>) -> Result<&'a Pair, VmErrorKind> {
         match self {
-            Val::Pair(pair) => Ok(pair),
+            Val::Pair(handle) => Ok(pairs.get(*handle)?),
             _ => {
                 std::hint::cold_path();
                 Err(VmErrorKind::InvalidType {
                     expected: "pair",
-                    actual: self.clone(),
+                    actual: *self,
                 })
             }
         }
     }
 
     #[inline]
-    pub(crate) fn try_as_vec(&self) -> Result<&SharedMut<Vec<Val>>, VmErrorKind> {
+    pub(crate) fn try_as_pair_mut<'a>(
+        &self,
+        pairs: &'a mut Slab<Pair>,
+    ) -> Result<&'a mut Pair, VmErrorKind> {
         match self {
-            Val::Vec(vec) => Ok(vec),
+            Val::Pair(handle) => Ok(pairs.get_mut(*handle)?),
+            _ => {
+                std::hint::cold_path();
+                Err(VmErrorKind::InvalidType {
+                    expected: "pair",
+                    actual: *self,
+                })
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn try_as_vec<'a>(
+        &self,
+        vecs: &'a Slab<Vec<Val>>,
+    ) -> Result<&'a Vec<Val>, VmErrorKind> {
+        match self {
+            Val::Vec(handle) => Ok(vecs.get(*handle)?),
             _ => {
                 std::hint::cold_path();
                 Err(VmErrorKind::InvalidType {
                     expected: "vec",
-                    actual: self.clone(),
+                    actual: *self,
+                })
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn try_as_vec_mut<'a>(
+        &self,
+        vecs: &'a mut Slab<Vec<Val>>,
+    ) -> Result<&'a mut Vec<Val>, VmErrorKind> {
+        match self {
+            Val::Vec(handle) => Ok(vecs.get_mut(*handle)?),
+            _ => {
+                std::hint::cold_path();
+                Err(VmErrorKind::InvalidType {
+                    expected: "vec",
+                    actual: *self,
                 })
             }
         }
@@ -156,31 +193,40 @@ impl Val {
                 None => write!(f, "#<string#{}>", handle.index()),
             },
             Val::Symbol(sym) => fmt_symbol(f, sym, symbols),
-            Val::Pair(pair) => {
+            Val::Pair(handle) => {
+                let Some(pairs) = heap.map(|heap| &heap.pairs) else {
+                    return write!(f, "#<pair#{}>", handle.index());
+                };
                 if max_depth == 0 {
                     return f.write_str("(...)");
                 }
+                let Ok(mut current) = pairs.get(*handle) else {
+                    return write!(f, "#<pair#{}>", handle.index());
+                };
                 f.write_str("(")?;
                 let mut seen = HashSet::new();
-                let mut current = pair.clone();
+                let mut current_handle = *handle;
                 loop {
-                    seen.insert(SharedMut::ptr_addr(&current));
-                    let Ok(borrowed) = current.try_borrow() else {
-                        f.write_str("<borrowed>)")?;
-                        return Ok(());
-                    };
-                    borrowed.car.display(f, heap, max_depth - 1)?;
-                    let next = borrowed.cdr.clone();
-                    drop(borrowed);
-                    match next {
+                    seen.insert(current_handle);
+                    current.car.display(f, heap, max_depth - 1)?;
+                    match &current.cdr {
                         Val::Nil => break,
-                        Val::Pair(next_pair) => {
-                            if seen.contains(&SharedMut::ptr_addr(&next_pair)) {
+                        Val::Pair(next_handle) => {
+                            if seen.contains(next_handle) {
                                 f.write_str(" . (...)")?;
                                 break;
                             }
-                            f.write_str(" ")?;
-                            current = next_pair;
+                            match pairs.get(*next_handle) {
+                                Ok(next) => {
+                                    f.write_str(" ")?;
+                                    current_handle = *next_handle;
+                                    current = next;
+                                }
+                                Err(_) => {
+                                    write!(f, " . #<pair#{}>", next_handle.index())?;
+                                    break;
+                                }
+                            }
                         }
                         other => {
                             f.write_str(" . ")?;
@@ -191,9 +237,9 @@ impl Val {
                 }
                 f.write_str(")")
             }
-            Val::Vec(items) => {
-                let Ok(items) = items.try_borrow() else {
-                    return f.write_str("(vec <borrowed>)");
+            Val::Vec(handle) => {
+                let Some(items) = heap.and_then(|heap| heap.vecs.get(*handle).ok()) else {
+                    return write!(f, "#<vec#{}>", handle.index());
                 };
                 if items.is_empty() {
                     return f.write_str("(vec)");
@@ -215,21 +261,32 @@ impl Val {
                     write!(f, "#<native-fn {}>", func.name())
                 }
             }
-            Val::BytecodeFunction(func) => match func.name() {
-                Some(name) => {
-                    f.write_str("#<fn ")?;
-                    fmt_symbol(f, name, symbols)?;
-                    f.write_str(">")
+            Val::BytecodeFunction(handle) => {
+                match heap.and_then(|heap| heap.bytecode_functions.get(*handle).ok()) {
+                    Some(func) => match func.name() {
+                        Some(name) => {
+                            f.write_str("#<fn ")?;
+                            fmt_symbol(f, name, symbols)?;
+                            f.write_str(">")
+                        }
+                        None => f.write_str("#<fn>"),
+                    },
+                    None => write!(f, "#<fn#{}>", handle.index()),
                 }
-                None => f.write_str("#<fn>"),
-            },
-            Val::ClosureFunction(func) => match func.bytecode.name() {
-                Some(name) => {
-                    f.write_str("#<fn* ")?;
-                    fmt_symbol(f, name, symbols)?;
-                    f.write_str(">")
-                }
-                None => f.write_str("#<fn*>"),
+            }
+            Val::ClosureFunction(handle) => match heap.and_then(|heap| {
+                let closure = heap.closure_functions.get(*handle).ok()?;
+                heap.bytecode_functions.get(closure.bytecode).ok()
+            }) {
+                Some(bytecode) => match bytecode.name() {
+                    Some(name) => {
+                        f.write_str("#<fn* ")?;
+                        fmt_symbol(f, name, symbols)?;
+                        f.write_str(">")
+                    }
+                    None => f.write_str("#<fn*>"),
+                },
+                None => write!(f, "#<fn*#{}>", handle.index()),
             },
         }
     }
@@ -265,48 +322,57 @@ impl Val {
                 Some(s) => write!(f, "Symbol({s:?})"),
                 None => std::fmt::Debug::fmt(sym, f),
             },
-            Val::Pair(pair) => {
+            Val::Pair(handle) => {
                 if max_depth == 0 {
                     return f.write_str("Pair(...)");
                 }
-                let Ok(borrowed) = pair.try_borrow() else {
-                    return f.write_str("Pair(<borrowed>)");
-                };
-                f.debug_tuple("Pair")
-                    .field(&DepthDebug {
-                        val: &borrowed.car,
-                        heap,
-                        max_depth: max_depth - 1,
-                    })
-                    .field(&DepthDebug {
-                        val: &borrowed.cdr,
-                        heap,
-                        max_depth: max_depth - 1,
-                    })
-                    .finish()
+                match heap.pairs.get(*handle) {
+                    Ok(pair) => f
+                        .debug_tuple("Pair")
+                        .field(&DepthDebug {
+                            val: &pair.car,
+                            heap,
+                            max_depth: max_depth - 1,
+                        })
+                        .field(&DepthDebug {
+                            val: &pair.cdr,
+                            heap,
+                            max_depth: max_depth - 1,
+                        })
+                        .finish(),
+                    Err(_) => f.debug_tuple("Pair").field(handle).finish(),
+                }
             }
-            Val::Vec(items) => {
+            Val::Vec(handle) => {
                 if max_depth == 0 {
                     return f.write_str("Vec(...)");
                 }
-                let Ok(items) = items.try_borrow() else {
-                    return f.write_str("Vec(<borrowed>)");
-                };
-                f.write_str("Vec(")?;
-                let mut list = f.debug_list();
-                for item in items.iter() {
-                    list.entry(&DepthDebug {
-                        val: item,
-                        heap,
-                        max_depth: max_depth - 1,
-                    });
+                match heap.vecs.get(*handle) {
+                    Ok(items) => {
+                        f.write_str("Vec(")?;
+                        let mut list = f.debug_list();
+                        for item in items.iter() {
+                            list.entry(&DepthDebug {
+                                val: item,
+                                heap,
+                                max_depth: max_depth - 1,
+                            });
+                        }
+                        list.finish()?;
+                        f.write_str(")")
+                    }
+                    Err(_) => f.debug_tuple("Vec").field(handle).finish(),
                 }
-                list.finish()?;
-                f.write_str(")")
             }
             Val::NativeFunction(func) => f.debug_tuple("NativeFunction").field(func).finish(),
-            Val::BytecodeFunction(func) => f.debug_tuple("BytecodeFunction").field(func).finish(),
-            Val::ClosureFunction(func) => f.debug_tuple("ClosureFunction").field(func).finish(),
+            Val::BytecodeFunction(handle) => match heap.bytecode_functions.get(*handle) {
+                Ok(func) => f.debug_tuple("BytecodeFunction").field(func).finish(),
+                Err(_) => f.debug_tuple("BytecodeFunction").field(handle).finish(),
+            },
+            Val::ClosureFunction(handle) => match heap.closure_functions.get(*handle) {
+                Ok(func) => f.debug_tuple("ClosureFunction").field(func).finish(),
+                Err(_) => f.debug_tuple("ClosureFunction").field(handle).finish(),
+            },
         }
     }
 }
@@ -349,7 +415,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn val_is_16_bytes() {
+    fn val_is_16_bytes_and_copy() {
+        fn assert_copy<T: Copy>() {}
+        assert_copy::<Val>();
+        assert_copy::<Pair>();
         assert_eq!(std::mem::size_of::<Val>(), 16);
     }
 
@@ -362,14 +431,16 @@ mod tests {
     fn non_false_values_are_not_falsey() {
         let mut heap = Heap::default();
         let empty_str = heap.strings.insert(SmolStr::default()).unwrap();
+        let pair = Val::pair(&mut heap.pairs, Val::Bool(false), Val::Nil).unwrap();
+        let empty_vec = Val::Vec(heap.vecs.insert(vec![]).unwrap());
         assert!(!Val::Bool(true).is_falsey());
         assert!(!Val::Nil.is_falsey());
         assert!(!Val::Int(0).is_falsey());
         assert!(!Val::Float(0.0).is_falsey());
         assert!(!Val::String(empty_str).is_falsey());
         assert!(!Val::Symbol(symbol!("false")).is_falsey());
-        assert!(!Val::pair(Val::Bool(false), Val::Nil).is_falsey());
-        assert!(!Val::Vec(vec![].into()).is_falsey());
+        assert!(!pair.is_falsey());
+        assert!(!empty_vec.is_falsey());
     }
 
     #[test]
@@ -442,40 +513,58 @@ mod tests {
             "#<native-fn add>"
         );
 
-        let named_fn = BytecodeFunctionBuilder {
-            module: ModuleId::internal(symbol!("test")),
-            name: Some(symbol!("add")),
-            ..Default::default()
-        }
-        .build();
+        let named_fn = vm
+            .heap_mut()
+            .bytecode_functions
+            .insert(
+                BytecodeFunctionBuilder {
+                    module: ModuleId::internal(symbol!("test")),
+                    name: Some(symbol!("add")),
+                    ..Default::default()
+                }
+                .build(),
+            )
+            .unwrap();
         assert_eq!(
-            Val::BytecodeFunction(named_fn.into())
+            Val::BytecodeFunction(named_fn)
                 .formatted(vm.heap())
                 .to_string(),
             "#<fn add>"
         );
 
         let long_name = vm.heap_mut().symbols.intern("a-very-long-function-name");
-        let long_named_fn = BytecodeFunctionBuilder {
-            module: ModuleId::internal(symbol!("test")),
-            name: Some(long_name),
-            ..Default::default()
-        }
-        .build();
+        let long_named_fn = vm
+            .heap_mut()
+            .bytecode_functions
+            .insert(
+                BytecodeFunctionBuilder {
+                    module: ModuleId::internal(symbol!("test")),
+                    name: Some(long_name),
+                    ..Default::default()
+                }
+                .build(),
+            )
+            .unwrap();
         assert_eq!(
-            Val::BytecodeFunction(long_named_fn.into())
+            Val::BytecodeFunction(long_named_fn)
                 .formatted(vm.heap())
                 .to_string(),
             "#<fn a-very-long-function-name>"
         );
 
-        let anon_fn = BytecodeFunctionBuilder {
-            module: ModuleId::internal(symbol!("test")),
-            ..Default::default()
-        }
-        .build();
+        let anon_fn = vm
+            .heap_mut()
+            .bytecode_functions
+            .insert(
+                BytecodeFunctionBuilder {
+                    module: ModuleId::internal(symbol!("test")),
+                    ..Default::default()
+                }
+                .build(),
+            )
+            .unwrap();
         assert_eq!(
-            Val::BytecodeFunction(anon_fn.into())
+            Val::BytecodeFunction(anon_fn)
                 .formatted(vm.heap())
                 .to_string(),
             "#<fn>"
@@ -490,76 +579,92 @@ mod tests {
             .eval_str("((lambda (x) (lambda (y) (+ x y))) 1)")
             .unwrap();
         assert_eq!(anon_closure.formatted(vm.heap()).to_string(), "#<fn*>");
+
+        let empty_heap = Heap::default();
+        assert_eq!(
+            Val::BytecodeFunction(named_fn)
+                .formatted(&empty_heap)
+                .to_string(),
+            "#<fn#0>"
+        );
+        assert_eq!(
+            format!(
+                "{:?}",
+                Val::BytecodeFunction(named_fn).formatted(&empty_heap)
+            ),
+            "BytecodeFunction(Handle(#0:0))"
+        );
+        assert_eq!(named_closure.formatted(&empty_heap).to_string(), "#<fn*#0>");
+        assert_eq!(
+            format!("{:?}", named_closure.formatted(&empty_heap)),
+            "ClosureFunction(Handle(#0:0))"
+        );
     }
 
     #[test]
     fn proper_and_dotted_pairs_display_as_lisp_lists() {
-        let vm = Vm::new();
-        assert_eq!(Val::list([]).formatted(vm.heap()).to_string(), "nil");
-        assert_eq!(
-            Val::list([Val::Int(1)]).formatted(vm.heap()).to_string(),
-            "(1)"
-        );
-        assert_eq!(
-            Val::list([Val::Int(1), Val::Int(2), Val::Int(3)])
-                .formatted(vm.heap())
-                .to_string(),
-            "(1 2 3)"
-        );
-        assert_eq!(
-            Val::pair(Val::Int(1), Val::Int(2))
-                .formatted(vm.heap())
-                .to_string(),
-            "(1 . 2)"
-        );
-        assert_eq!(
-            Val::pair(Val::Int(1), Val::pair(Val::Int(2), Val::Int(3)))
-                .formatted(vm.heap())
-                .to_string(),
-            "(1 2 . 3)"
-        );
-        assert_eq!(
-            Val::list([
-                Val::list([Val::Int(1), Val::Int(2)]),
-                Val::pair(Val::Int(3), Val::Int(4)),
-            ])
-            .formatted(vm.heap())
-            .to_string(),
-            "((1 2) (3 . 4))"
-        );
+        let mut vm = Vm::new();
+        let empty = Val::list(&mut vm.heap_mut().pairs, []).unwrap();
+        let one = Val::list(&mut vm.heap_mut().pairs, [Val::Int(1)]).unwrap();
+        let three = Val::list(
+            &mut vm.heap_mut().pairs,
+            [Val::Int(1), Val::Int(2), Val::Int(3)],
+        )
+        .unwrap();
+        let dotted = Val::pair(&mut vm.heap_mut().pairs, Val::Int(1), Val::Int(2)).unwrap();
+        let tail = Val::pair(&mut vm.heap_mut().pairs, Val::Int(2), Val::Int(3)).unwrap();
+        let dotted_chain = Val::pair(&mut vm.heap_mut().pairs, Val::Int(1), tail).unwrap();
+        let inner_list = Val::list(&mut vm.heap_mut().pairs, [Val::Int(1), Val::Int(2)]).unwrap();
+        let inner_pair = Val::pair(&mut vm.heap_mut().pairs, Val::Int(3), Val::Int(4)).unwrap();
+        let nested = Val::list(&mut vm.heap_mut().pairs, [inner_list, inner_pair]).unwrap();
+
+        assert_eq!(empty.formatted(vm.heap()).to_string(), "nil");
+        assert_eq!(one.formatted(vm.heap()).to_string(), "(1)");
+        assert_eq!(three.formatted(vm.heap()).to_string(), "(1 2 3)");
+        assert_eq!(dotted.formatted(vm.heap()).to_string(), "(1 . 2)");
+        assert_eq!(dotted_chain.formatted(vm.heap()).to_string(), "(1 2 . 3)");
+        assert_eq!(nested.formatted(vm.heap()).to_string(), "((1 2) (3 . 4))");
     }
 
     #[test]
     fn shared_non_cyclic_pairs_display_without_truncation() {
-        let vm = Vm::new();
-        let shared = Val::list([Val::Int(1)]);
-        assert_eq!(
-            Val::list([shared.clone(), shared])
-                .formatted(vm.heap())
-                .to_string(),
-            "((1) (1))"
-        );
+        let mut vm = Vm::new();
+        let shared = Val::list(&mut vm.heap_mut().pairs, [Val::Int(1)]).unwrap();
+        let list = Val::list(&mut vm.heap_mut().pairs, [shared, shared]).unwrap();
+        assert_eq!(list.formatted(vm.heap()).to_string(), "((1) (1))");
     }
 
     #[test]
     fn deeply_nested_and_cyclic_pairs_truncate_with_ellipsis() {
-        let vm = Vm::new();
+        let mut vm = Vm::new();
         let mut deep = Val::Int(1);
         for _ in 0..100 {
-            deep = Val::pair(deep, Val::Nil);
+            deep = Val::pair(&mut vm.heap_mut().pairs, deep, Val::Nil).unwrap();
         }
         assert!(deep.formatted(vm.heap()).to_string().contains("(...)"));
 
-        let self_cdr = SharedMut::new(Pair::new(Val::Int(1), Val::Nil));
-        self_cdr.borrow_mut().cdr = Val::Pair(self_cdr.clone());
+        let self_cdr = vm
+            .heap_mut()
+            .pairs
+            .insert(Pair::new(Val::Int(1), Val::Nil))
+            .unwrap();
+        vm.heap_mut().pairs.get_mut(self_cdr).unwrap().cdr = Val::Pair(self_cdr);
         assert_eq!(
             Val::Pair(self_cdr).formatted(vm.heap()).to_string(),
             "(1 . (...))"
         );
 
-        let second = SharedMut::new(Pair::new(Val::Int(2), Val::Nil));
-        let first = SharedMut::new(Pair::new(Val::Int(1), Val::Pair(second.clone())));
-        second.borrow_mut().cdr = Val::Pair(first.clone());
+        let second = vm
+            .heap_mut()
+            .pairs
+            .insert(Pair::new(Val::Int(2), Val::Nil))
+            .unwrap();
+        let first = vm
+            .heap_mut()
+            .pairs
+            .insert(Pair::new(Val::Int(1), Val::Pair(second)))
+            .unwrap();
+        vm.heap_mut().pairs.get_mut(second).unwrap().cdr = Val::Pair(first);
         assert_eq!(
             Val::Pair(first).formatted(vm.heap()).to_string(),
             "(1 2 . (...))"
@@ -567,26 +672,25 @@ mod tests {
     }
 
     #[test]
-    fn mutably_borrowed_pair_displays_without_panicking() {
+    fn invalid_pair_handle_displays_without_panicking() {
+        let mut other = Heap::default();
+        let foreign = Val::pair(&mut other.pairs, Val::Int(1), Val::Nil).unwrap();
         let vm = Vm::new();
-        let pair = SharedMut::new(Pair::new(Val::Int(1), Val::Nil));
-        let val = Val::Pair(pair.clone());
-        let _guard = pair.borrow_mut();
 
-        assert_eq!(val.formatted(vm.heap()).to_string(), "(<borrowed>)");
+        assert_eq!(foreign.formatted(vm.heap()).to_string(), "#<pair#0>");
+        assert_eq!(
+            format!("{:?}", foreign.formatted(vm.heap())),
+            "Pair(Handle(#0:0))"
+        );
     }
 
     #[test]
     fn vecs_display_with_vec_constructor() {
-        let vm = Vm::new();
-        let empty = Val::Vec(vec![].into());
-        let nested = Val::Vec(
-            vec![
-                Val::Int(1),
-                Val::Vec(vec![Val::Int(2), Val::Vec(vec![Val::Int(3)].into())].into()),
-            ]
-            .into(),
-        );
+        let mut vm = Vm::new();
+        let empty = Val::Vec(vm.heap_mut().vecs.insert(vec![]).unwrap());
+        let inner = Val::Vec(vm.heap_mut().vecs.insert(vec![Val::Int(3)]).unwrap());
+        let mid = Val::Vec(vm.heap_mut().vecs.insert(vec![Val::Int(2), inner]).unwrap());
+        let nested = Val::Vec(vm.heap_mut().vecs.insert(vec![Val::Int(1), mid]).unwrap());
 
         assert_eq!(empty.formatted(vm.heap()).to_string(), "(vec)");
         assert_eq!(
@@ -597,66 +701,75 @@ mod tests {
 
     #[test]
     fn nested_vecs_beyond_max_depth_truncate_with_ellipsis() {
-        let vm = Vm::new();
+        let mut vm = Vm::new();
         let mut deep = Val::Int(1);
         for _ in 0..100 {
-            deep = Val::Vec(vec![deep].into());
+            deep = Val::Vec(vm.heap_mut().vecs.insert(vec![deep]).unwrap());
         }
 
         assert!(deep.formatted(vm.heap()).to_string().contains("(vec ...)"));
     }
 
     #[test]
-    fn mutably_borrowed_vec_displays_without_panicking() {
+    fn invalid_vec_handle_displays_without_panicking() {
+        let mut other = Heap::default();
+        let foreign = Val::Vec(other.vecs.insert(vec![Val::Int(1)]).unwrap());
         let vm = Vm::new();
-        let items = SharedMut::new(vec![Val::Int(1)]);
-        let val = Val::Vec(items.clone());
-        let _guard = items.borrow_mut();
 
-        assert_eq!(val.formatted(vm.heap()).to_string(), "(vec <borrowed>)");
+        assert_eq!(foreign.formatted(vm.heap()).to_string(), "#<vec#0>");
+        assert_eq!(
+            format!("{:?}", foreign.formatted(vm.heap())),
+            "Vec(Handle(#0:0))"
+        );
     }
 
     #[test]
     fn cloned_vals_share_underlying_allocations() {
         let mut heap = Heap::default();
         let s1 = Val::String(heap.strings.insert(SmolStr::new("hello")).unwrap());
-        let s2 = s1.clone();
+        let s2 = s1;
         let (Val::String(a), Val::String(b)) = (&s1, &s2) else {
             unreachable!();
         };
         assert_eq!(a, b);
 
-        let v1 = Val::Vec(vec![Val::Int(1)].into());
-        let v2 = v1.clone();
+        let v1 = Val::Vec(heap.vecs.insert(vec![Val::Int(1)]).unwrap());
+        let v2 = v1;
         let (Val::Vec(va), Val::Vec(vb)) = (&v1, &v2) else {
             unreachable!();
         };
-        assert!(SharedMut::ptr_eq(va, vb));
-        va.borrow_mut().push(Val::Int(2));
-        assert_eq!(&*vb.borrow(), &[Val::Int(1), Val::Int(2)]);
+        assert_eq!(va, vb);
+        heap.vecs.get_mut(*va).unwrap().push(Val::Int(2));
+        assert_eq!(
+            heap.vecs.get(*vb).unwrap().as_slice(),
+            &[Val::Int(1), Val::Int(2)]
+        );
 
-        let p1 = Val::pair(Val::Int(1), Val::Int(2));
-        let p2 = p1.clone();
+        let p1 = Val::pair(&mut heap.pairs, Val::Int(1), Val::Int(2)).unwrap();
+        let p2 = p1;
         let (Val::Pair(pa), Val::Pair(pb)) = (&p1, &p2) else {
             unreachable!();
         };
-        assert!(SharedMut::ptr_eq(pa, pb));
-        pa.borrow_mut().car = Val::Int(10);
-        assert_eq!(pb.borrow().car, Val::Int(10));
+        assert_eq!(pa, pb);
+        heap.pairs.get_mut(*pa).unwrap().car = Val::Int(10);
+        assert_eq!(heap.pairs.get(*pb).unwrap().car, Val::Int(10));
 
         let f1 = Val::BytecodeFunction(
-            BytecodeFunctionBuilder {
-                module: ModuleId::internal(symbol!("test")),
-                name: Some(symbol!("f")),
-                ..Default::default()
-            }
-            .build()
-            .into(),
+            heap.bytecode_functions
+                .insert(
+                    BytecodeFunctionBuilder {
+                        module: ModuleId::internal(symbol!("test")),
+                        name: Some(symbol!("f")),
+                        ..Default::default()
+                    }
+                    .build(),
+                )
+                .unwrap(),
         );
-        let f2 = f1.clone();
+        let f2 = f1;
         let (Val::BytecodeFunction(fa), Val::BytecodeFunction(fb)) = (&f1, &f2) else {
             unreachable!();
         };
-        assert!(Shared::ptr_eq(fa, fb));
+        assert_eq!(fa, fb);
     }
 }
