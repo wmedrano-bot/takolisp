@@ -3,7 +3,6 @@ use std::collections::HashSet;
 use smol_str::SmolStr;
 
 pub mod function;
-pub mod shared;
 pub mod symbol;
 
 use function::{BytecodeFunction, NativeFunction};
