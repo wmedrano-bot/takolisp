@@ -66,7 +66,6 @@ struct CallFrame {
     instructions: Arc<[Instruction]>,
     instruction_idx: usize,
     stack_start: usize,
-    upvalues: Box<[Handle<Upvalue>]>,
     open_upvalues: OpenUpvalues,
     func_val: Val,
 }
@@ -118,7 +117,6 @@ impl Vm {
             instructions,
             instruction_idx: 0,
             stack_start: 0,
-            upvalues: Box::default(),
             open_upvalues: OpenUpvalues::default(),
             func_val,
         });
@@ -194,7 +192,6 @@ impl Vm {
             instructions,
             instruction_idx: 0,
             stack_start: 0,
-            upvalues: Box::default(),
             open_upvalues: OpenUpvalues::default(),
             func_val,
         });
@@ -290,7 +287,12 @@ impl Vm {
                     self.stack.push(*val);
                 }
                 Instruction::LookupUpvalue(idx) => {
-                    let upvalue_handle = *call_frame.upvalues.get(*idx).ok_or_else(|| {
+                    let Val::ClosureFunction(closure_handle) = call_frame.func_val else {
+                        std::hint::cold_path();
+                        return Err(VmErrorKind::StackUnderflow);
+                    };
+                    let closure = self.heap.closure_functions.get(closure_handle)?;
+                    let upvalue_handle = *closure.upvalues.get(*idx).ok_or_else(|| {
                         std::hint::cold_path();
                         VmErrorKind::StackUnderflow
                     })?;
@@ -348,6 +350,7 @@ impl Vm {
                     let closure = ClosureFunction::new(
                         *bytecode_handle,
                         &self.heap.bytecode_functions,
+                        &self.heap.closure_functions,
                         &mut self.heap.upvalues,
                         call_frame,
                         self.stack.len(),
@@ -402,7 +405,6 @@ impl Vm {
                         instructions,
                         instruction_idx: 0,
                         stack_start,
-                        upvalues: Box::default(),
                         open_upvalues: OpenUpvalues::default(),
                         func_val,
                     };
@@ -450,7 +452,7 @@ impl Vm {
             VmErrorKind::StackUnderflow
         })?;
         let func_val = self.stack[func_idx];
-        let (bytecode_function, upvalues) = match &func_val {
+        let bytecode_function = match &func_val {
             Val::NativeFunction(native_function) => {
                 let args = &self.stack[stack_start..];
                 let ret = native_function
@@ -465,7 +467,6 @@ impl Vm {
                             instructions: Arc::default(),
                             instruction_idx: 0,
                             stack_start,
-                            upvalues: Box::default(),
                             open_upvalues: OpenUpvalues::default(),
                             func_val,
                         });
@@ -478,18 +479,13 @@ impl Vm {
                 });
             }
             Val::BytecodeFunction(bytecode_handle) => {
-                let bytecode_function = self.heap.bytecode_functions.get(*bytecode_handle)?;
-                let upvalues = Box::default();
-                (bytecode_function, upvalues)
+                self.heap.bytecode_functions.get(*bytecode_handle)?
             }
             Val::ClosureFunction(closure_handle) => {
                 let closure_function = self.heap.closure_functions.get(*closure_handle)?;
-                let bytecode_function = self
-                    .heap
+                self.heap
                     .bytecode_functions
-                    .get(closure_function.bytecode)?;
-                let upvalues = closure_function.upvalues.clone();
-                (bytecode_function, upvalues)
+                    .get(closure_function.bytecode)?
             }
             other => return Err(VmErrorKind::NotCallable(*other)),
         };
@@ -505,7 +501,6 @@ impl Vm {
             instructions: bytecode_function.instructions().clone(),
             instruction_idx: 0,
             stack_start,
-            upvalues,
             open_upvalues: OpenUpvalues::default(),
             func_val,
         };
