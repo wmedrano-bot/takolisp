@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
 use crate::{
-    CallFrame, Handle, Heap, ModuleId, Slab,
+    Handle, Heap, ModuleId, Slab,
     error::VmErrorKind,
     upvalue::{Upvalue, UpvalueSource},
     val::{Symbol, Val},
+    vm::CallFrame,
 };
 
 pub struct NativeFunction {
