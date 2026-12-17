@@ -17,6 +17,8 @@ use crate::{
 pub mod ast;
 /// A collection of builtin native functions.
 mod builtins;
+/// Custom collection types optimized for the VM.
+pub mod collections;
 /// Compile Ast into bytecode.
 pub mod compiler;
 /// Takolisp error types.
