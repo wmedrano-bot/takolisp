@@ -1,8 +1,10 @@
+use std::sync::Arc;
+
 use crate::{
     CallFrame, Handle, Heap, ModuleId, Slab,
     error::VmErrorKind,
     upvalue::{Upvalue, UpvalueSource},
-    val::{Shared, SharedMut, Symbol, Val},
+    val::{Symbol, Val},
 };
 
 pub struct NativeFunction {
@@ -58,7 +60,7 @@ pub struct BytecodeFunction {
     name: Option<Symbol>,
     parameters: Vec<Symbol>,
     locals_count: usize,
-    instructions: Shared<[Instruction]>,
+    instructions: Arc<[Instruction]>,
     captures: Box<[UpvalueSource]>,
 }
 
@@ -71,7 +73,7 @@ impl BytecodeFunction {
         self.name.as_ref()
     }
 
-    pub fn instructions(&self) -> &Shared<[Instruction]> {
+    pub fn instructions(&self) -> &Arc<[Instruction]> {
         &self.instructions
     }
 
@@ -99,13 +101,14 @@ impl BytecodeFunction {
 #[derive(Clone, Debug)]
 pub struct ClosureFunction {
     pub(crate) bytecode: Handle<BytecodeFunction>,
-    pub(crate) upvalues: Box<[SharedMut<Upvalue>]>,
+    pub(crate) upvalues: Box<[Handle<Upvalue>]>,
 }
 
 impl ClosureFunction {
     pub(crate) fn new(
         bytecode: Handle<BytecodeFunction>,
         bytecode_functions: &Slab<BytecodeFunction>,
+        upvalues: &mut Slab<Upvalue>,
         call_frame: &mut CallFrame,
         stack_len: usize,
     ) -> Result<ClosureFunction, VmErrorKind> {
@@ -122,7 +125,7 @@ impl ClosureFunction {
                             std::hint::cold_path();
                             VmErrorKind::StackUnderflow
                         })?;
-                    Ok(call_frame.open_upvalues.open(absolute_idx))
+                    Ok(call_frame.open_upvalues.open(absolute_idx, upvalues)?)
                 }
                 UpvalueSource::Capture(idx) => {
                     call_frame.upvalues.get(*idx).cloned().ok_or_else(|| {

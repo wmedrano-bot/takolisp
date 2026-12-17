@@ -6,9 +6,12 @@ use std::{
 
 use smol_str::SmolStr;
 
-use crate::val::{
-    Pair, SymbolTable, Val,
-    function::{BytecodeFunction, ClosureFunction},
+use crate::{
+    upvalue::Upvalue,
+    val::{
+        Pair, SymbolTable, Val,
+        function::{BytecodeFunction, ClosureFunction},
+    },
 };
 
 /// Managed storage for heap-allocated VM objects.
@@ -20,6 +23,7 @@ pub struct Heap {
     pub vecs: Slab<Vec<Val>>,
     pub bytecode_functions: Slab<BytecodeFunction>,
     pub closure_functions: Slab<ClosureFunction>,
+    pub(crate) upvalues: Slab<Upvalue>,
 }
 
 /// Contiguous storage for objects addressed by [`Handle<T>`].

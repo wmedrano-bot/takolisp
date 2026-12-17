@@ -4,7 +4,7 @@ use smol_str::SmolStr;
 use crate::{
     Heap, InvalidHandle, SlabOverflow, Vm,
     compiler::CompilerError,
-    val::{BorrowError, BorrowMutError, Symbol, SymbolTable, Val, function::BytecodeFunction},
+    val::{Symbol, SymbolTable, Val, function::BytecodeFunction},
 };
 
 #[derive(Debug, PartialEq)]
@@ -331,18 +331,6 @@ impl From<CompilerError> for VmErrorKind {
             CompilerError::HeapOverflow => VmErrorKind::HeapOverflow,
             CompilerError::NotImplemented(what) => VmErrorKind::NotImplemented(what),
         }
-    }
-}
-
-impl From<BorrowError> for VmErrorKind {
-    fn from(_: BorrowError) -> Self {
-        VmErrorKind::BorrowConflict
-    }
-}
-
-impl From<BorrowMutError> for VmErrorKind {
-    fn from(_: BorrowMutError) -> Self {
-        VmErrorKind::BorrowConflict
     }
 }
 

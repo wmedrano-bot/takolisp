@@ -6,10 +6,7 @@ pub mod function;
 pub mod shared;
 pub mod symbol;
 
-#[cfg(test)]
-use function::BytecodeFunctionBuilder;
 use function::{BytecodeFunction, NativeFunction};
-pub use shared::{BorrowError, BorrowMutError, Shared, SharedMut, SharedRef, SharedRefMut};
 pub use symbol::{Symbol, SymbolTable};
 
 use crate::{Handle, Heap, Slab, SlabOverflow, error::VmErrorKind, val::function::ClosureFunction};
@@ -410,7 +407,7 @@ impl std::fmt::Debug for FormattedVal<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{ModuleId, Vm, error::VmErrorKind, symbol};
+    use crate::{ModuleId, Vm, error::VmErrorKind, symbol, val::function::BytecodeFunctionBuilder};
 
     use super::*;
 

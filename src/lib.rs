@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use smol_str::SmolStr;
 
@@ -9,7 +9,7 @@ use crate::{
     module::LoadState,
     upvalue::{OpenUpvalues, Upvalue},
     val::{
-        Shared, SharedMut, Val,
+        Val,
         function::{BytecodeFunction, ClosureFunction, Instruction},
     },
 };
@@ -63,10 +63,10 @@ struct CallFrame {
     kind: FrameKind,
     return_address: ReturnAddress,
     module_id: ModuleId,
-    instructions: Shared<[Instruction]>,
+    instructions: Arc<[Instruction]>,
     instruction_idx: usize,
     stack_start: usize,
-    upvalues: Box<[SharedMut<Upvalue>]>,
+    upvalues: Box<[Handle<Upvalue>]>,
     open_upvalues: OpenUpvalues,
     func_val: Val,
 }
@@ -204,7 +204,8 @@ impl Vm {
     fn run(&mut self, mut call_frames: Vec<CallFrame>) -> Result<Val, VmError> {
         let res = self.run_loop(&mut call_frames);
         for call_frame in call_frames.iter_mut() {
-            std::mem::take(&mut call_frame.open_upvalues).close(&self.stack);
+            std::mem::take(&mut call_frame.open_upvalues)
+                .close(&self.stack, &mut self.heap.upvalues);
         }
         if let Err(mut err) = res {
             let mut frames = Vec::with_capacity(call_frames.len());
@@ -289,14 +290,11 @@ impl Vm {
                     self.stack.push(*val);
                 }
                 Instruction::LookupUpvalue(idx) => {
-                    let upvalue = &*call_frame
-                        .upvalues
-                        .get(*idx)
-                        .ok_or_else(|| {
-                            std::hint::cold_path();
-                            VmErrorKind::StackUnderflow
-                        })?
-                        .borrow();
+                    let upvalue_handle = *call_frame.upvalues.get(*idx).ok_or_else(|| {
+                        std::hint::cold_path();
+                        VmErrorKind::StackUnderflow
+                    })?;
+                    let upvalue = self.heap.upvalues.get(upvalue_handle)?;
                     let val = match upvalue {
                         Upvalue::Open(idx) => *self.stack.get(*idx).ok_or_else(|| {
                             std::hint::cold_path();
@@ -350,6 +348,7 @@ impl Vm {
                     let closure = ClosureFunction::new(
                         *bytecode_handle,
                         &self.heap.bytecode_functions,
+                        &mut self.heap.upvalues,
                         call_frame,
                         self.stack.len(),
                     )?;
@@ -415,7 +414,9 @@ impl Vm {
                         std::hint::cold_path();
                         VmErrorKind::StackUnderflow
                     })?;
-                    returning_frame.open_upvalues.close(&self.stack);
+                    returning_frame
+                        .open_upvalues
+                        .close(&self.stack, &mut self.heap.upvalues);
                     let return_val = self.stack.pop().ok_or_else(|| {
                         std::hint::cold_path();
                         VmErrorKind::StackUnderflow
@@ -461,7 +462,7 @@ impl Vm {
                             kind,
                             return_address,
                             module_id: ModuleId::GLOBAL,
-                            instructions: Shared::default(),
+                            instructions: Arc::default(),
                             instruction_idx: 0,
                             stack_start,
                             upvalues: Box::default(),
