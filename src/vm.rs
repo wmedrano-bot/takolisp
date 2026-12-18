@@ -509,36 +509,61 @@ mod tests {
     use crate::{error::assert_vm_err, symbol, val::function::BytecodeFunctionBuilder};
 
     #[test]
-    fn function_is_called() {
+    fn nested_function_calls_return_evaluated_result() {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(+ 1 2 (+ 3 4))"), Ok(Val::Int(10)));
     }
 
     #[test]
-    fn begin_evaluates_expressions_in_order_and_returns_last() {
+    fn empty_begin_returns_nil() {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(begin)"), Ok(Val::Nil));
+        assert_eq!(vm.eval_str("(if #true (begin) 2)"), Ok(Val::Nil));
+    }
+
+    #[test]
+    fn begin_evaluates_expressions_in_order_and_returns_last() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(begin 42)"), Ok(Val::Int(42)));
         assert_eq!(vm.eval_str("(begin 1 2 3)"), Ok(Val::Int(3)));
         assert_eq!(
             vm.eval_str("(begin (define x 10) (+ x 5))"),
             Ok(Val::Int(15))
         );
-        assert_eq!(vm.eval_str("(+ (begin 1 2) (begin 3 4))"), Ok(Val::Int(6)));
-        assert_eq!(vm.eval_str("(if #true (begin) 2)"), Ok(Val::Nil));
     }
 
     #[test]
-    fn and_short_circuits_and_returns_value() {
+    fn non_tail_begin_returns_last_value_to_enclosing_expression() {
+        let mut vm = Vm::new();
+        assert_eq!(vm.eval_str("(+ (begin 1 2) (begin 3 4))"), Ok(Val::Int(6)));
+    }
+
+    #[test]
+    fn empty_and_returns_true() {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(and)"), Ok(Val::Bool(true)));
-        assert_eq!(vm.eval_str("(and #false)"), Ok(Val::Bool(false)));
+    }
+
+    #[test]
+    fn and_returns_last_truthy_value() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(and 42)"), Ok(Val::Int(42)));
         assert_eq!(vm.eval_str("(and 1 2 3)"), Ok(Val::Int(3)));
         let empty_str = vm.eval_str(r#"(and 0 "")"#).unwrap();
         assert_eq!(empty_str.formatted(vm.heap()).to_string(), r#""""#);
+    }
+
+    #[test]
+    fn and_short_circuits_on_false_without_evaluating_remaining_args() {
+        let mut vm = Vm::new();
+        assert_eq!(vm.eval_str("(and #false)"), Ok(Val::Bool(false)));
         assert_eq!(vm.eval_str("(and #false (1))"), Ok(Val::Bool(false)));
         assert_eq!(vm.eval_str("(and 1 #false (1))"), Ok(Val::Bool(false)));
+    }
+
+    #[test]
+    fn and_in_non_tail_and_branch_positions_preserves_result() {
+        let mut vm = Vm::new();
         assert_eq!(
             vm.eval_str("(if #true (and #false (if #true 1 2)) 99)"),
             Ok(Val::Bool(false))
@@ -552,6 +577,11 @@ mod tests {
             vm.eval_str("(not (and #true #false (1)))"),
             Ok(Val::Bool(true))
         );
+    }
+
+    #[test]
+    fn and_evaluates_side_effects_only_until_short_circuit() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(and #true (define x 5) x)"), Ok(Val::Int(5)));
         assert_vm_err!(
             vm.eval_str("(and #false (define y 5)) y"),
@@ -563,15 +593,30 @@ mod tests {
     }
 
     #[test]
-    fn or_short_circuits_and_returns_value() {
+    fn empty_or_returns_false() {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(or)"), Ok(Val::Bool(false)));
+    }
+
+    #[test]
+    fn or_returns_first_truthy_value_or_last_false() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(or #false)"), Ok(Val::Bool(false)));
         assert_eq!(vm.eval_str("(or 42)"), Ok(Val::Int(42)));
         assert_eq!(vm.eval_str("(or #false #false)"), Ok(Val::Bool(false)));
         assert_eq!(vm.eval_str("(or 0 1)"), Ok(Val::Int(0)));
+    }
+
+    #[test]
+    fn or_short_circuits_on_truthy_without_evaluating_remaining_args() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(or 42 (1))"), Ok(Val::Int(42)));
         assert_eq!(vm.eval_str("(or #false 42 (1))"), Ok(Val::Int(42)));
+    }
+
+    #[test]
+    fn or_in_non_tail_and_branch_positions_preserves_result() {
+        let mut vm = Vm::new();
         assert_eq!(
             vm.eval_str("(if #true (or 42 (if #true 1 2)) 99)"),
             Ok(Val::Int(42))
@@ -581,6 +626,11 @@ mod tests {
             Ok(Val::Int(2))
         );
         assert_eq!(vm.eval_str("(+ (or #false 5 (1)) 10)"), Ok(Val::Int(15)));
+    }
+
+    #[test]
+    fn or_evaluates_side_effects_only_until_short_circuit() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(or #false (define x 5) (1))"), Ok(Val::Nil));
         assert_eq!(vm.eval_str("x"), Ok(Val::Int(5)));
         assert_vm_err!(
@@ -599,7 +649,7 @@ mod tests {
     }
 
     #[test]
-    fn lambda_is_called() {
+    fn multi_expression_lambda_returns_last_expression_with_bound_arg() {
         let mut vm = Vm::new();
         assert_eq!(
             vm.eval_str("((lambda (a) (+ 1 2 a) (+ 1 2 3 4 a)) 10)"),
@@ -625,21 +675,26 @@ mod tests {
     }
 
     #[test]
-    fn bytecode_function_checks_arity_on_eval() {
+    fn calling_lambda_with_too_few_args_returns_arity_mismatch() {
+        let mut vm = Vm::new();
+        assert_vm_err!(
+            vm.eval_str("((lambda (a b) a) 1)"),
+            matches VmErrorKind::ArityMismatch {
+                func: Val::BytecodeFunction(_),
+                expected: 2,
+                actual: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn calling_lambda_with_too_many_args_returns_arity_mismatch() {
         let mut vm = Vm::new();
         assert_vm_err!(
             vm.eval_str("((lambda () 1) 2)"),
             matches VmErrorKind::ArityMismatch {
                 func: Val::BytecodeFunction(_),
                 expected: 0,
-                actual: 1,
-            }
-        );
-        assert_vm_err!(
-            vm.eval_str("((lambda (a b) a) 1)"),
-            matches VmErrorKind::ArityMismatch {
-                func: Val::BytecodeFunction(_),
-                expected: 2,
                 actual: 1,
             }
         );
@@ -651,7 +706,11 @@ mod tests {
                 actual: 3,
             }
         );
+    }
 
+    #[test]
+    fn calling_named_function_with_wrong_arity_includes_function_in_error() {
+        let mut vm = Vm::new();
         vm.eval_str("(define (add a b) (+ a b))").unwrap();
         let add_fn = vm.eval_str("add").unwrap();
         assert_vm_err!(
@@ -663,7 +722,11 @@ mod tests {
             }
         );
         assert_eq!(vm.eval_str("(add 1 2)"), Ok(Val::Int(3)));
+    }
 
+    #[test]
+    fn direct_eval_with_wrong_arity_returns_arity_mismatch() {
+        let mut vm = Vm::new();
         let func = vm.eval_str("(lambda (x) x)").unwrap();
         assert_vm_err!(
             vm.eval(func, []),
@@ -713,22 +776,21 @@ mod tests {
     }
 
     #[test]
-    fn evaluating_invalid_function_handles_returns_error() {
+    fn evaluating_invalid_bytecode_function_handle_returns_error() {
         let mut other = Vm::new();
         let foreign_fn = other.eval_str("(lambda () 1)").unwrap();
-        let foreign_closure = other.eval_str("((lambda (x) (lambda () x)) 1)").unwrap();
         let mut vm = Vm::new();
 
         assert_vm_err!(vm.eval(foreign_fn, []), VmErrorKind::InvalidHandle);
-        assert_eq!(
-            builtins::EQUAL_FN.eval(vm.heap_mut(), &[foreign_fn, foreign_fn]),
-            Err(VmErrorKind::InvalidHandle)
-        );
+    }
+
+    #[test]
+    fn evaluating_invalid_closure_function_handle_returns_error() {
+        let mut other = Vm::new();
+        let foreign_closure = other.eval_str("((lambda (x) (lambda () x)) 1)").unwrap();
+        let mut vm = Vm::new();
+
         assert_vm_err!(vm.eval(foreign_closure, []), VmErrorKind::InvalidHandle);
-        assert_eq!(
-            builtins::EQUAL_FN.eval(vm.heap_mut(), &[foreign_closure, foreign_closure]),
-            Err(VmErrorKind::InvalidHandle)
-        );
     }
 
     #[test]
@@ -917,13 +979,22 @@ mod tests {
     }
 
     #[test]
-    fn closure_called_via_vm_eval_executes_and_validates_arity() {
+    fn direct_eval_of_closure_executes_with_captured_upvalues() {
         let mut vm = Vm::new();
         let add5 = vm
             .eval_str("((lambda (x) (lambda (y) (+ x y))) 5)")
             .unwrap();
 
         assert_eq!(vm.eval(add5, [Val::Int(7)]), Ok(Val::Int(12)));
+    }
+
+    #[test]
+    fn direct_eval_of_closure_with_wrong_arity_returns_arity_mismatch() {
+        let mut vm = Vm::new();
+        let add5 = vm
+            .eval_str("((lambda (x) (lambda (y) (+ x y))) 5)")
+            .unwrap();
+
         assert_vm_err!(
             vm.eval(add5, []),
             VmErrorKind::ArityMismatch {
@@ -953,12 +1024,10 @@ mod tests {
     }
 
     #[test]
-    fn invalid_make_closure_and_lookup_upvalue_return_stack_underflow() {
+    fn make_closure_with_oob_local_capture_returns_stack_underflow() {
         use crate::upvalue::UpvalueSource;
 
         let mut vm = Vm::new();
-
-        // Out-of-bounds local capture in MakeClosure
         let bad_local_inner = vm
             .heap_mut()
             .bytecode_functions
@@ -987,8 +1056,13 @@ mod tests {
                 .unwrap(),
         );
         assert_vm_err!(vm.eval(bad_local_outer, []), VmErrorKind::StackUnderflow);
+    }
 
-        // Out-of-bounds parent capture in MakeClosure
+    #[test]
+    fn make_closure_with_oob_parent_capture_returns_stack_underflow() {
+        use crate::upvalue::UpvalueSource;
+
+        let mut vm = Vm::new();
         let bad_capture_inner = vm
             .heap_mut()
             .bytecode_functions
@@ -1017,8 +1091,11 @@ mod tests {
                 .unwrap(),
         );
         assert_vm_err!(vm.eval(bad_capture_outer, []), VmErrorKind::StackUnderflow);
+    }
 
-        // Out-of-bounds LookupUpvalue
+    #[test]
+    fn lookup_upvalue_out_of_bounds_returns_stack_underflow() {
+        let mut vm = Vm::new();
         let bad_lookup = Val::BytecodeFunction(
             vm.heap_mut()
                 .bytecode_functions
@@ -1032,8 +1109,13 @@ mod tests {
                 .unwrap(),
         );
         assert_vm_err!(vm.eval(bad_lookup, []), VmErrorKind::StackUnderflow);
+    }
 
-        // Popping below an open upvalue before Return closes safely without panicking
+    #[test]
+    fn pop_below_open_upvalue_returns_stack_underflow_without_panicking() {
+        use crate::upvalue::UpvalueSource;
+
+        let mut vm = Vm::new();
         let inner = vm
             .heap_mut()
             .bytecode_functions
@@ -1070,23 +1152,48 @@ mod tests {
     }
 
     #[test]
-    fn let_binds_locals_at_top_level_and_in_lambdas() {
+    fn let_binds_locals_sequentially() {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(let ((x 1)) x)"), Ok(Val::Int(1)));
         assert_eq!(
             vm.eval_str("(let ((x 1) (y (+ x 2))) (+ x y))"),
             Ok(Val::Int(4))
         );
-        assert_eq!(
-            vm.eval_str("(+ 1 (let ((x 2)) x) (let ((y 3)) y))"),
-            Ok(Val::Int(6))
-        );
+    }
+
+    #[test]
+    fn empty_let_evaluates_body() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(let () 42)"), Ok(Val::Int(42)));
+    }
+
+    #[test]
+    fn let_with_empty_body_returns_nil() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(let ((x 1)))"), Ok(Val::Nil));
+    }
+
+    #[test]
+    fn let_with_multiple_body_expressions_returns_last() {
+        let mut vm = Vm::new();
         assert_eq!(
             vm.eval_str("(let ((x 10)) (+ x 1) (+ x 2))"),
             Ok(Val::Int(12))
         );
+    }
+
+    #[test]
+    fn let_in_non_tail_position_returns_result_to_enclosing_call() {
+        let mut vm = Vm::new();
+        assert_eq!(
+            vm.eval_str("(+ 1 (let ((x 2)) x) (let ((y 3)) y))"),
+            Ok(Val::Int(6))
+        );
+    }
+
+    #[test]
+    fn let_inside_lambda_accesses_and_shadows_enclosing_locals() {
+        let mut vm = Vm::new();
         assert_eq!(
             vm.eval_str("((lambda (a) (let ((b (+ a 1))) (+ a b))) 10)"),
             Ok(Val::Int(21))
@@ -1118,14 +1225,24 @@ mod tests {
     }
 
     #[test]
-    fn define_function_shorthand_binds_callable_lambda() {
+    fn define_function_shorthand_binds_callable_function() {
         let mut vm = Vm::new();
         assert_eq!(
             vm.eval_str("(define (add-and-inc a b) (+ a b) (+ a b 1)) (add-and-inc 3 4)"),
             Ok(Val::Int(8))
         );
-        assert_eq!(vm.eval_str("(define (noop)) (noop)"), Ok(Val::Nil));
+    }
 
+    #[test]
+    fn define_function_shorthand_with_empty_body_returns_nil() {
+        let mut vm = Vm::new();
+        assert_eq!(vm.eval_str("(define (noop)) (noop)"), Ok(Val::Nil));
+    }
+
+    #[test]
+    fn define_function_shorthand_records_function_name() {
+        let mut vm = Vm::new();
+        vm.eval_str("(define (add-and-inc a b) (+ a b))").unwrap();
         let Val::BytecodeFunction(named_fn) = vm.eval_str("add-and-inc").unwrap() else {
             panic!("expected bytecode function");
         };
@@ -1134,7 +1251,11 @@ mod tests {
             vm.heap().bytecode_functions.get(named_fn).unwrap().name(),
             Some(&add_and_inc)
         );
+    }
 
+    #[test]
+    fn anonymous_lambda_has_no_function_name() {
+        let mut vm = Vm::new();
         let Val::BytecodeFunction(anon_fn) = vm.eval_str("(lambda () 1)").unwrap() else {
             panic!("expected bytecode function");
         };
@@ -1145,7 +1266,7 @@ mod tests {
     }
 
     #[test]
-    fn eval_str_defaults_to_user_internal_module() {
+    fn evaluating_source_defaults_to_user_module() {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(define x 42)"), Ok(Val::Nil));
         let user_module = vm.module(&ModuleId::internal(symbol!("user"))).unwrap();
@@ -1153,7 +1274,7 @@ mod tests {
     }
 
     #[test]
-    fn eval_str_in_isolates_definitions_per_module() {
+    fn evaluating_in_distinct_modules_isolates_definitions() {
         let mut vm = Vm::new();
         let mod_a = ModuleId::internal(symbol!("mod_a"));
         let mod_b = ModuleId::file("examples/mod_b.tl");
@@ -1246,7 +1367,7 @@ mod tests {
     }
 
     #[test]
-    fn lookup_falls_back_to_global_module_and_allows_module_shadowing() {
+    fn lookup_falls_back_to_global_module() {
         let mut vm = Vm::new();
         assert!(matches!(
             vm.module(&ModuleId::GLOBAL).unwrap().get(&symbol!("+")),
@@ -1262,6 +1383,13 @@ mod tests {
         vm.eval_str_in(ModuleId::GLOBAL, "(define shared 7)")
             .unwrap();
         assert_eq!(vm.eval_str("(+ shared 3)"), Ok(Val::Int(10)));
+    }
+
+    #[test]
+    fn module_definition_shadows_global_symbol_without_mutating_global() {
+        let mut vm = Vm::new();
+        vm.eval_str_in(ModuleId::GLOBAL, "(define shared 7)")
+            .unwrap();
 
         let custom_mod = ModuleId::internal(symbol!("custom"));
         assert_eq!(
@@ -1360,7 +1488,7 @@ mod tests {
     }
 
     #[test]
-    fn eval_str_returns_parse_error_instead_of_panicking() {
+    fn evaluating_invalid_syntax_returns_parse_error() {
         let mut vm = Vm::new();
         assert_vm_err!(vm.eval_str(".foo"), matches VmErrorKind::ParseError { .. });
         assert_vm_err!(
@@ -1455,7 +1583,7 @@ mod tests {
     }
 
     #[test]
-    fn eval_str_in_file_module_does_not_mark_module_loaded() {
+    fn evaluating_source_in_file_module_leaves_module_unloaded() {
         let mut vm = Vm::new();
         let file_mod = ModuleId::file("lib/branch.tl");
         vm.module_or_init(&file_mod);
@@ -1469,7 +1597,7 @@ mod tests {
     }
 
     #[test]
-    fn load_file_evaluates_file_and_marks_module_loaded() {
+    fn loading_file_evaluates_definitions_and_marks_module_loaded() {
         let mut path = std::env::temp_dir();
         path.push(format!("takolisp_load_file_test_{}.tl", std::process::id()));
         std::fs::write(&path, "(define answer 42) (if #true answer 0)").unwrap();
@@ -1486,7 +1614,7 @@ mod tests {
     }
 
     #[test]
-    fn load_file_missing_file_returns_io_error() {
+    fn loading_missing_file_returns_io_error() {
         let mut path = std::env::temp_dir();
         path.push(format!(
             "takolisp_missing_file_test_{}.tl",

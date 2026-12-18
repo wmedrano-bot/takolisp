@@ -757,7 +757,10 @@ mod tests {
                 span: (0..8).into(),
             })
         );
+    }
 
+    #[test]
+    fn leading_or_trailing_dot_identifier_is_error() {
         assert_eq!(
             Ast::parse_in(ModuleId::USER, ".foo", &mut Heap::default()),
             Err(AstBuilderError {
@@ -949,7 +952,7 @@ mod tests {
     }
 
     #[test]
-    fn lambda_bad_params_is_error() {
+    fn lambda_missing_params_returns_invalid_arg_count() {
         assert_eq!(
             Ast::parse_in(ModuleId::USER, "(lambda)", &mut Heap::default()),
             Err(AstBuilderError {
@@ -960,6 +963,10 @@ mod tests {
                 span: (0..8).into(),
             })
         );
+    }
+
+    #[test]
+    fn lambda_with_non_list_params_returns_invalid_lambda_parameters() {
         assert_eq!(
             Ast::parse_in(ModuleId::USER, "(lambda 1 2)", &mut Heap::default()),
             Err(AstBuilderError {
@@ -1056,7 +1063,7 @@ mod tests {
     }
 
     #[test]
-    fn let_bad_bindings_is_error() {
+    fn let_missing_bindings_returns_invalid_arg_count() {
         assert_eq!(
             Ast::parse_in(ModuleId::USER, "(let)", &mut Heap::default()),
             Err(AstBuilderError {
@@ -1067,6 +1074,10 @@ mod tests {
                 span: (0..5).into(),
             })
         );
+    }
+
+    #[test]
+    fn let_with_malformed_bindings_returns_invalid_let_bindings() {
         for (source, span) in [
             ("(let 1 2)", 5..6),
             ("(let x x)", 5..6),
@@ -1359,7 +1370,7 @@ mod tests {
     }
 
     #[test]
-    fn import_invalid_forms_return_error() {
+    fn import_with_wrong_arg_count_returns_invalid_arg_count() {
         assert_eq!(
             Ast::parse_in(ModuleId::USER, "(import)", &mut Heap::default()),
             Err(AstBuilderError {
@@ -1384,6 +1395,10 @@ mod tests {
                 span: (0..28).into(),
             })
         );
+    }
+
+    #[test]
+    fn import_with_invalid_path_or_alias_returns_invalid_import() {
         assert_eq!(
             Ast::parse_in(ModuleId::USER, "(import file)", &mut Heap::default()),
             Err(AstBuilderError {

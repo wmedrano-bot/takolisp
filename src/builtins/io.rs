@@ -59,28 +59,41 @@ mod tests {
     use smol_str::SmolStr;
 
     #[test]
-    fn write_vals_formats_space_separated_unquoted_strings() {
+    fn writing_multiple_values_separates_with_spaces_and_unquotes_strings() {
         let mut heap = Heap::default();
         let count = Val::String(heap.strings.insert(SmolStr::new("count:")).unwrap());
-        let hello = Val::String(heap.strings.insert(SmolStr::new("hello")).unwrap());
         let vec_val = Val::Vec(heap.vecs.insert(vec![Val::Int(1), Val::Int(2)]).unwrap());
         let mut buf = Vec::new();
         write_vals(&mut buf, &heap, &[count, Val::Int(3), vec_val], false).unwrap();
         assert_eq!(String::from_utf8(buf).unwrap(), "count: 3 (vec 1 2)");
+    }
 
+    #[test]
+    fn writing_with_newline_appends_trailing_newline() {
+        let mut heap = Heap::default();
+        let hello = Val::String(heap.strings.insert(SmolStr::new("hello")).unwrap());
         let mut buf = Vec::new();
         write_vals(&mut buf, &heap, &[hello], true).unwrap();
         assert_eq!(String::from_utf8(buf).unwrap(), "hello\n");
+    }
 
+    #[test]
+    fn writing_empty_values_with_newline_outputs_only_newline() {
+        let heap = Heap::default();
         let mut buf = Vec::new();
         write_vals(&mut buf, &heap, &[], true).unwrap();
         assert_eq!(String::from_utf8(buf).unwrap(), "\n");
     }
 
     #[test]
-    fn print_and_println_return_nil() {
+    fn print_returns_nil() {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(print)"), Ok(Val::Nil));
+    }
+
+    #[test]
+    fn println_returns_nil() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(println)"), Ok(Val::Nil));
     }
 }

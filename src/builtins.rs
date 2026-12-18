@@ -269,6 +269,36 @@ mod tests {
     }
 
     #[test]
+    fn invalid_function_handle_returns_error_instead_of_panicking() {
+        use crate::val::function::{BytecodeFunctionBuilder, ClosureFunction};
+
+        let mut other_heap = Heap::default();
+        let bytecode_handle = other_heap
+            .bytecode_functions
+            .insert(BytecodeFunctionBuilder::default().build())
+            .unwrap();
+        let closure_handle = other_heap
+            .closure_functions
+            .insert(ClosureFunction {
+                bytecode: bytecode_handle,
+                upvalues: Box::default(),
+            })
+            .unwrap();
+        let foreign_fn = Val::BytecodeFunction(bytecode_handle);
+        let foreign_closure = Val::ClosureFunction(closure_handle);
+        let mut heap = Heap::default();
+
+        assert_eq!(
+            EQUAL_FN.eval(&mut heap, &[foreign_fn, foreign_fn]),
+            Err(VmErrorKind::InvalidHandle)
+        );
+        assert_eq!(
+            EQUAL_FN.eval(&mut heap, &[foreign_closure, foreign_closure]),
+            Err(VmErrorKind::InvalidHandle)
+        );
+    }
+
+    #[test]
     fn invalid_vec_handle_returns_error_instead_of_panicking() {
         let mut other_heap = Heap::default();
         let foreign = Val::Vec(other_heap.vecs.insert(vec![Val::Int(1)]).unwrap());

@@ -292,6 +292,11 @@ mod tests {
         assert_eq!(vm.eval_str("(len (vec 1 2 3))"), Ok(Val::Int(3)));
         assert_eq!(vm.eval_str(r#"(len "")"#), Ok(Val::Int(0)));
         assert_eq!(vm.eval_str(r#"(len "héllo 🐙")"#), Ok(Val::Int(7)));
+    }
+
+    #[test]
+    fn collection_length_on_non_collection_returns_type_error() {
+        let mut vm = Vm::new();
         assert_vm_err!(
             vm.eval_str("(len 123)"),
             VmErrorKind::InvalidType {
@@ -310,6 +315,11 @@ mod tests {
         assert_eq!(vm.eval_str("(empty? (vec 1))"), Ok(Val::Bool(false)));
         assert_eq!(vm.eval_str(r#"(empty? "")"#), Ok(Val::Bool(true)));
         assert_eq!(vm.eval_str(r#"(empty? "a")"#), Ok(Val::Bool(false)));
+    }
+
+    #[test]
+    fn empty_predicate_on_non_collection_returns_type_error() {
+        let mut vm = Vm::new();
         assert_vm_err!(
             vm.eval_str("(empty? 123)"),
             VmErrorKind::InvalidType {
@@ -320,21 +330,31 @@ mod tests {
     }
 
     #[test]
-    fn head_tail_and_last_read_lists_and_vecs_without_mutating() {
+    fn first_returns_head_or_nil_for_empty_collection() {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(first (list 10 20 30))"), Ok(Val::Int(10)));
         assert_eq!(vm.eval_str("(first (list))"), Ok(Val::Nil));
+        assert_eq!(vm.eval_str("(first (vec 10 20 30))"), Ok(Val::Int(10)));
+        assert_eq!(vm.eval_str("(first (vec))"), Ok(Val::Nil));
+    }
+
+    #[test]
+    fn last_returns_final_element_or_nil_for_empty_collection() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(last (list 10 20 30))"), Ok(Val::Int(30)));
         assert_eq!(vm.eval_str("(last (list))"), Ok(Val::Nil));
+        assert_eq!(vm.eval_str("(last (vec 10 20 30))"), Ok(Val::Int(30)));
+        assert_eq!(vm.eval_str("(last (vec))"), Ok(Val::Nil));
+    }
+
+    #[test]
+    fn rest_returns_tail_copy_or_empty_collection() {
+        let mut vm = Vm::new();
         let rest = vm.eval_str("(rest (list 10 20 30))").unwrap();
         assert_eq!(rest.formatted(vm.heap()).to_string(), "(20 30)");
         assert_eq!(vm.eval_str("(rest (list 10))"), Ok(Val::Nil));
         assert_eq!(vm.eval_str("(rest (list))"), Ok(Val::Nil));
 
-        assert_eq!(vm.eval_str("(first (vec 10 20 30))"), Ok(Val::Int(10)));
-        assert_eq!(vm.eval_str("(first (vec))"), Ok(Val::Nil));
-        assert_eq!(vm.eval_str("(last (vec 10 20 30))"), Ok(Val::Int(30)));
-        assert_eq!(vm.eval_str("(last (vec))"), Ok(Val::Nil));
         let rest = vm.eval_str("(rest (vec 10 20 30))").unwrap();
         assert_eq!(rest.formatted(vm.heap()).to_string(), "(vec 20 30)");
         let rest = vm.eval_str("(rest (vec 10))").unwrap();
@@ -344,15 +364,32 @@ mod tests {
     }
 
     #[test]
-    fn concat_joins_collections_of_matching_kind_into_new_copy() {
+    fn concat_with_no_args_returns_nil() {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(concat)"), Ok(Val::Nil));
+    }
+
+    #[test]
+    fn concat_joins_lists_in_order() {
+        let mut vm = Vm::new();
         let joined = vm
             .eval_str("(concat (list 1 2) (list) (list 3 4))")
             .unwrap();
         assert_eq!(joined.formatted(vm.heap()).to_string(), "(1 2 3 4)");
         let joined = vm.eval_str("(concat (list) (list 1 2))").unwrap();
         assert_eq!(joined.formatted(vm.heap()).to_string(), "(1 2)");
+    }
+
+    #[test]
+    fn concat_joins_vecs_in_order() {
+        let mut vm = Vm::new();
+        let joined_vec = vm.eval_str("(concat (vec 1 2) (vec) (vec 3 4))").unwrap();
+        assert_eq!(joined_vec.formatted(vm.heap()).to_string(), "(vec 1 2 3 4)");
+    }
+
+    #[test]
+    fn concat_copies_elements_so_source_mutations_do_not_leak() {
+        let mut vm = Vm::new();
         let copied = vm
             .eval_str(
                 "
@@ -365,8 +402,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(copied.formatted(vm.heap()).to_string(), "(1 2)");
-        let joined_vec = vm.eval_str("(concat (vec 1 2) (vec) (vec 3 4))").unwrap();
-        assert_eq!(joined_vec.formatted(vm.heap()).to_string(), "(vec 1 2 3 4)");
     }
 
     #[test]
@@ -420,7 +455,7 @@ mod tests {
     }
 
     #[test]
-    fn nth_out_of_bounds_or_invalid_index_returns_error() {
+    fn nth_out_of_bounds_index_returns_index_out_of_bounds_error() {
         let mut vm = Vm::new();
         assert_vm_err!(
             vm.eval_str("(nth (list) 0)"),
@@ -446,6 +481,11 @@ mod tests {
             vm.eval_str(r#"(nth "ab" 2)"#),
             VmErrorKind::IndexOutOfBounds { index: 2, len: 2 }
         );
+    }
+
+    #[test]
+    fn nth_non_integer_index_returns_type_error() {
+        let mut vm = Vm::new();
         let err = vm.eval_str(r#"(nth (vec 1) "0")"#).unwrap_err();
         assert_vm_err!(
             Err::<Val, _>(err),
@@ -457,7 +497,7 @@ mod tests {
     }
 
     #[test]
-    fn improper_or_cyclic_list_traversal_returns_error() {
+    fn improper_list_traversal_returns_type_error() {
         let mut vm = Vm::new();
         assert_vm_err!(
             vm.eval_str("(len (cons 1 2))"),
@@ -480,7 +520,11 @@ mod tests {
                 actual: Val::Pair(_),
             }
         );
+    }
 
+    #[test]
+    fn cyclic_list_traversal_returns_invalid_value_error() {
+        let mut vm = Vm::new();
         vm.eval_str("(define p (cons 1 (list))) (set-cdr! p p)")
             .unwrap();
         assert_vm_err!(

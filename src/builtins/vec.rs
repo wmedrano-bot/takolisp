@@ -98,7 +98,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_vec_mutations_are_visible_through_aliases() {
+    fn vec_push_and_set_mutations_are_visible_through_aliases() {
         let mut vm = Vm::new();
         let val = vm
             .eval_str(
@@ -112,8 +112,21 @@ mod tests {
             )
             .unwrap();
         assert_eq!(val.formatted(vm.heap()).to_string(), "(vec 10 2 3 4)");
+    }
+
+    #[test]
+    fn vec_pop_removes_last_element_through_aliases() {
+        let mut vm = Vm::new();
+        vm.eval_str("(define a (vec 10 2 3 4)) (define b a)")
+            .unwrap();
         assert_eq!(vm.eval_str("(vec-pop! a)"), Ok(Val::Int(4)));
         assert_eq!(vm.eval_str("(len b)"), Ok(Val::Int(3)));
+    }
+
+    #[test]
+    fn vec_clear_empties_vec_through_aliases() {
+        let mut vm = Vm::new();
+        vm.eval_str("(define a (vec 1 2 3)) (define b a)").unwrap();
         let cleared = vm.eval_str("(vec-clear! a)").unwrap();
         assert_eq!(cleared.formatted(vm.heap()).to_string(), "(vec)");
         assert_eq!(vm.eval_str("(empty? b)"), Ok(Val::Bool(true)));
@@ -126,12 +139,17 @@ mod tests {
     }
 
     #[test]
-    fn vec_mutators_with_invalid_args_or_bounds_return_errors() {
+    fn vec_push_without_elements_returns_missing_argument_error() {
         let mut vm = Vm::new();
         assert_vm_err!(
             vm.eval_str("(vec-push! (vec 1))"),
             VmErrorKind::MissingArgument
         );
+    }
+
+    #[test]
+    fn vec_set_out_of_bounds_returns_index_out_of_bounds_error() {
+        let mut vm = Vm::new();
         assert_vm_err!(
             vm.eval_str("(vec-set! (vec 1) 1 99)"),
             VmErrorKind::IndexOutOfBounds { index: 1, len: 1 }

@@ -212,12 +212,10 @@ mod tests {
     }
 
     #[test]
-    fn out_of_bounds_lookup_and_remove_return_false() {
-        let mut empty = IntSet::default();
+    fn out_of_bounds_lookup_returns_false() {
+        let empty = IntSet::default();
         assert!(!empty.contains(0));
         assert!(!empty.contains(u32::MAX));
-        assert!(!empty.remove(0));
-        assert!(!empty.remove(u32::MAX));
 
         let mut set = IntSet::with_capacity(10);
         set.insert(5).unwrap();
@@ -225,6 +223,18 @@ mod tests {
 
         assert!(!set.contains(cap));
         assert!(!set.contains(u32::MAX));
+    }
+
+    #[test]
+    fn out_of_bounds_remove_returns_false() {
+        let mut empty = IntSet::default();
+        assert!(!empty.remove(0));
+        assert!(!empty.remove(u32::MAX));
+
+        let mut set = IntSet::with_capacity(10);
+        set.insert(5).unwrap();
+        let cap = set.capacity() as u32;
+
         assert!(!set.remove(cap));
         assert!(!set.remove(u32::MAX));
         assert_eq!(set.len(), 1);

@@ -353,15 +353,20 @@ mod tests {
     }
 
     #[test]
-    fn long_symbols_are_interned_and_deduplicated() {
-        let mut table = SymbolTable::new();
-        let empty = SymbolTable::new();
+    fn long_symbols_do_not_fit_inline() {
         let a = "eight-by";
         assert_eq!(a.len(), 8);
         let b = "a-much-longer-lisp-identifier-name";
 
         assert_eq!(Symbol::try_inline(a), None);
         assert_eq!(Symbol::try_inline(b), None);
+    }
+
+    #[test]
+    fn long_symbols_are_interned_and_deduplicated() {
+        let mut table = SymbolTable::new();
+        let a = "eight-by";
+        let b = "a-much-longer-lisp-identifier-name";
 
         let sym_a1 = table.intern(a);
         let sym_a2 = table.intern(a);
@@ -373,17 +378,41 @@ mod tests {
         assert_ne!(sym_a1, sym_b);
         assert_eq!(table.resolve(&sym_a1), Some(a));
         assert_eq!(table.resolve(&sym_b), Some(b));
-        assert_eq!(empty.resolve(&sym_a1), None);
-        assert_eq!(sym_a1.to_string(), "#<symbol#0>");
+    }
+
+    #[test]
+    fn interned_symbol_resolves_only_in_owning_table() {
+        let mut table = SymbolTable::new();
+        let empty = SymbolTable::new();
+        let sym = table.intern("eight-by");
+
+        assert_eq!(table.resolve(&sym), Some("eight-by"));
+        assert_eq!(empty.resolve(&sym), None);
+    }
+
+    #[test]
+    fn interned_symbol_displays_placeholder_id() {
+        let mut table = SymbolTable::new();
+        let sym_a = table.intern("eight-by");
+        let sym_b = table.intern("a-much-longer-lisp-identifier-name");
+
+        assert_eq!(sym_a.to_string(), "#<symbol#0>");
         assert_eq!(sym_b.to_string(), "#<symbol#1>");
     }
 
     #[test]
-    fn symbol_macro_constructs_inline_static_and_interned_symbols() {
+    fn inline_symbol_macro_constructs_const_symbol() {
         const PLUS: Symbol = symbol!("+");
         assert_eq!(PLUS, Symbol::try_inline("+").unwrap());
-        assert_eq!(symbol!("undefined"), Symbol::UNDEFINED);
+    }
 
+    #[test]
+    fn static_symbol_macro_constructs_preallocated_symbol() {
+        assert_eq!(symbol!("undefined"), Symbol::UNDEFINED);
+    }
+
+    #[test]
+    fn table_symbol_macro_interns_and_deduplicates_long_symbol() {
         let mut table = SymbolTable::new();
         let interned = symbol!(&mut table, "eight-by");
         assert!(interned.is_interned());

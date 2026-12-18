@@ -468,6 +468,16 @@ mod tests {
             Val::Symbol(long_sym).formatted(vm.heap()).to_string(),
             "very-long-interned-symbol-name"
         );
+    }
+
+    #[test]
+    fn primitives_debug_format_with_variant_names() {
+        let mut vm = Vm::new();
+        let newline_str = vm.heap_mut().strings.insert(SmolStr::new("a\nb")).unwrap();
+        let long_sym = vm
+            .heap_mut()
+            .symbols
+            .intern("very-long-interned-symbol-name");
 
         assert_eq!(format!("{:?}", Val::Nil.formatted(vm.heap())), "Nil");
         assert_eq!(
@@ -489,8 +499,8 @@ mod tests {
     }
 
     #[test]
-    fn functions_display_with_tag_and_optional_name() {
-        let mut vm = Vm::new();
+    fn native_functions_display_with_optional_name() {
+        let vm = Vm::new();
         fn noop(_: &mut Heap, _: &[Val]) -> Result<Val, VmErrorKind> {
             Ok(Val::Nil)
         }
@@ -508,7 +518,11 @@ mod tests {
                 .to_string(),
             "#<native-fn add>"
         );
+    }
 
+    #[test]
+    fn bytecode_functions_display_with_optional_name() {
+        let mut vm = Vm::new();
         let named_fn = vm
             .heap_mut()
             .bytecode_functions
@@ -565,7 +579,11 @@ mod tests {
                 .to_string(),
             "#<fn>"
         );
+    }
 
+    #[test]
+    fn closure_functions_display_with_optional_name() {
+        let mut vm = Vm::new();
         let named_closure = vm
             .eval_str("(define (make x) (define (add y) (+ x y)) add) (make 1)")
             .unwrap();
@@ -575,6 +593,26 @@ mod tests {
             .eval_str("((lambda (x) (lambda (y) (+ x y))) 1)")
             .unwrap();
         assert_eq!(anon_closure.formatted(vm.heap()).to_string(), "#<fn*>");
+    }
+
+    #[test]
+    fn invalid_function_handles_display_without_panicking() {
+        let mut vm = Vm::new();
+        let named_fn = vm
+            .heap_mut()
+            .bytecode_functions
+            .insert(
+                BytecodeFunctionBuilder {
+                    module: ModuleId::internal(symbol!("test")),
+                    name: Some(symbol!("add")),
+                    ..Default::default()
+                }
+                .build(),
+            )
+            .unwrap();
+        let named_closure = vm
+            .eval_str("(define (make x) (define (add y) (+ x y)) add) (make 1)")
+            .unwrap();
 
         let empty_heap = Heap::default();
         assert_eq!(
@@ -583,6 +621,29 @@ mod tests {
                 .to_string(),
             "#<fn#0>"
         );
+        assert_eq!(named_closure.formatted(&empty_heap).to_string(), "#<fn*#0>");
+    }
+
+    #[test]
+    fn invalid_function_handles_debug_format_with_handle_info() {
+        let mut vm = Vm::new();
+        let named_fn = vm
+            .heap_mut()
+            .bytecode_functions
+            .insert(
+                BytecodeFunctionBuilder {
+                    module: ModuleId::internal(symbol!("test")),
+                    name: Some(symbol!("add")),
+                    ..Default::default()
+                }
+                .build(),
+            )
+            .unwrap();
+        let named_closure = vm
+            .eval_str("(define (make x) (define (add y) (+ x y)) add) (make 1)")
+            .unwrap();
+
+        let empty_heap = Heap::default();
         assert_eq!(
             format!(
                 "{:?}",
@@ -590,7 +651,6 @@ mod tests {
             ),
             "BytecodeFunction(Handle(#0:0))"
         );
-        assert_eq!(named_closure.formatted(&empty_heap).to_string(), "#<fn*#0>");
         assert_eq!(
             format!("{:?}", named_closure.formatted(&empty_heap)),
             "ClosureFunction(Handle(#0:0))"
@@ -631,14 +691,18 @@ mod tests {
     }
 
     #[test]
-    fn deeply_nested_and_cyclic_pairs_truncate_with_ellipsis() {
+    fn deeply_nested_pairs_truncate_with_ellipsis() {
         let mut vm = Vm::new();
         let mut deep = Val::Int(1);
         for _ in 0..100 {
             deep = Val::pair(&mut vm.heap_mut().pairs, deep, Val::Nil).unwrap();
         }
         assert!(deep.formatted(vm.heap()).to_string().contains("(...)"));
+    }
 
+    #[test]
+    fn cyclic_pairs_truncate_with_ellipsis() {
+        let mut vm = Vm::new();
         let self_cdr = vm
             .heap_mut()
             .pairs
@@ -674,6 +738,14 @@ mod tests {
         let vm = Vm::new();
 
         assert_eq!(foreign.formatted(vm.heap()).to_string(), "#<pair#0>");
+    }
+
+    #[test]
+    fn invalid_pair_handle_debug_formats_with_handle_info() {
+        let mut other = Heap::default();
+        let foreign = Val::pair(&mut other.pairs, Val::Int(1), Val::Nil).unwrap();
+        let vm = Vm::new();
+
         assert_eq!(
             format!("{:?}", foreign.formatted(vm.heap())),
             "Pair(Handle(#0:0))"
@@ -713,6 +785,14 @@ mod tests {
         let vm = Vm::new();
 
         assert_eq!(foreign.formatted(vm.heap()).to_string(), "#<vec#0>");
+    }
+
+    #[test]
+    fn invalid_vec_handle_debug_formats_with_handle_info() {
+        let mut other = Heap::default();
+        let foreign = Val::Vec(other.vecs.insert(vec![Val::Int(1)]).unwrap());
+        let vm = Vm::new();
+
         assert_eq!(
             format!("{:?}", foreign.formatted(vm.heap())),
             "Vec(Handle(#0:0))"

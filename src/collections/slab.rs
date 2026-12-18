@@ -181,34 +181,59 @@ mod tests {
     }
 
     #[test]
-    fn slab_insert_get_get_mut_and_iter() {
-        let mut slab: Slab<SmolStr> = Slab::default();
+    fn empty_slab_iterates_over_no_items() {
+        let slab: Slab<SmolStr> = Slab::default();
         assert_eq!(slab.iter().count(), 0);
+    }
 
+    #[test]
+    fn inserted_items_can_be_retrieved_by_unique_handles() {
+        let mut slab: Slab<SmolStr> = Slab::default();
         let a = slab.insert(SmolStr::new("alpha")).unwrap();
         let b = slab.insert(SmolStr::new("beta")).unwrap();
         assert_ne!(a, b);
         assert_eq!(slab.get(a).map(SmolStr::as_str), Ok("alpha"));
         assert_eq!(slab.get(b).map(SmolStr::as_str), Ok("beta"));
-
-        *slab.get_mut(a).unwrap() = SmolStr::new("updated");
-        assert_eq!(slab.get(a).map(SmolStr::as_str), Ok("updated"));
-
-        let items: Vec<_> = slab.iter().map(|(h, s)| (h, s.as_str())).collect();
-        assert_eq!(items, vec![(a, "updated"), (b, "beta")]);
     }
 
     #[test]
-    fn slab_rejects_out_of_bounds_and_mismatched_generation() {
+    fn mutable_handle_access_updates_stored_value() {
+        let mut slab: Slab<SmolStr> = Slab::default();
+        let a = slab.insert(SmolStr::new("alpha")).unwrap();
+        *slab.get_mut(a).unwrap() = SmolStr::new("updated");
+        assert_eq!(slab.get(a).map(SmolStr::as_str), Ok("updated"));
+    }
+
+    #[test]
+    fn populated_slab_iterates_over_all_handles_and_values() {
+        let mut slab: Slab<SmolStr> = Slab::default();
+        let a = slab.insert(SmolStr::new("alpha")).unwrap();
+        let b = slab.insert(SmolStr::new("beta")).unwrap();
+        let items: Vec<_> = slab.iter().map(|(h, s)| (h, s.as_str())).collect();
+        assert_eq!(items, vec![(a, "alpha"), (b, "beta")]);
+    }
+
+    #[test]
+    fn mismatched_generation_handle_returns_invalid_handle_error() {
         let mut slab: Slab<u32> = Slab::default();
         let h = slab.insert(42).unwrap();
         let stale = Handle::new(h.index, h.generation + 1);
-        let oob = Handle::new(99, 0);
 
         assert_eq!(slab.get(stale), Err(InvalidHandle));
         assert_eq!(slab.get_mut(stale), Err(InvalidHandle));
+    }
+
+    #[test]
+    fn out_of_bounds_handle_returns_invalid_handle_error() {
+        let mut slab: Slab<u32> = Slab::default();
+        let oob = Handle::new(99, 0);
+
         assert_eq!(slab.get(oob), Err(InvalidHandle));
         assert_eq!(slab.get_mut(oob), Err(InvalidHandle));
+    }
+
+    #[test]
+    fn slab_errors_display_human_readable_messages() {
         assert_eq!(SlabOverflow.to_string(), "slab overflow");
         assert_eq!(InvalidHandle.to_string(), "invalid handle");
     }

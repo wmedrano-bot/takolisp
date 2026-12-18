@@ -475,16 +475,36 @@ mod tests {
     use smol_str::SmolStr;
 
     #[test]
-    fn multiply_handles_ints_floats_and_overflow() {
+    fn multiply_with_no_args_returns_one() {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(*)"), Ok(Val::Int(1)));
+    }
+
+    #[test]
+    fn multiply_ints_returns_product() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(* 6 7)"), Ok(Val::Int(42)));
         assert_eq!(vm.eval_str("(* 2 3 4)"), Ok(Val::Int(24)));
+    }
+
+    #[test]
+    fn multiply_mixed_int_and_float_returns_float() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(* 2 3.5)"), Ok(Val::Float(7.0)));
+    }
+
+    #[test]
+    fn multiply_overflowing_int_returns_overflow_error() {
+        let mut vm = Vm::new();
         assert_eq!(
             multiply_fn(vm.heap_mut(), &[Val::Int(i64::MAX), Val::Int(2)]),
             Err(VmErrorKind::IntegerOverflow)
         );
+    }
+
+    #[test]
+    fn multiply_non_number_returns_type_error() {
+        let mut vm = Vm::new();
         let err = vm.eval_str(r#"(* 1 "a")"#).unwrap_err();
         assert_vm_err!(
             Err::<Val, _>(err),
@@ -496,17 +516,37 @@ mod tests {
     }
 
     #[test]
-    fn divide_always_returns_float_and_checks_zero() {
+    fn divide_numbers_returns_float_quotient() {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(/ 4 2)"), Ok(Val::Float(2.0)));
         assert_eq!(vm.eval_str("(/ 5 2)"), Ok(Val::Float(2.5)));
         assert_eq!(vm.eval_str("(/ 20 2 5)"), Ok(Val::Float(2.0)));
-        assert_eq!(vm.eval_str("(/ 2)"), Ok(Val::Float(0.5)));
         assert_eq!(vm.eval_str("(/ 4.0 2)"), Ok(Val::Float(2.0)));
+    }
+
+    #[test]
+    fn divide_single_number_returns_reciprocal() {
+        let mut vm = Vm::new();
+        assert_eq!(vm.eval_str("(/ 2)"), Ok(Val::Float(0.5)));
+    }
+
+    #[test]
+    fn divide_by_zero_returns_division_by_zero_error() {
+        let mut vm = Vm::new();
         assert_vm_err!(vm.eval_str("(/ 1 0)"), VmErrorKind::DivisionByZero);
         assert_vm_err!(vm.eval_str("(/ 1 0.0)"), VmErrorKind::DivisionByZero);
         assert_vm_err!(vm.eval_str("(/ 0)"), VmErrorKind::DivisionByZero);
+    }
+
+    #[test]
+    fn divide_with_no_args_returns_missing_argument_error() {
+        let mut vm = Vm::new();
         assert_vm_err!(vm.eval_str("(/)"), VmErrorKind::MissingArgument);
+    }
+
+    #[test]
+    fn divide_non_number_returns_type_error() {
+        let mut vm = Vm::new();
         let err = vm.eval_str(r#"(/ 1 "a")"#).unwrap_err();
         assert_vm_err!(
             Err::<Val, _>(err),
@@ -518,45 +558,103 @@ mod tests {
     }
 
     #[test]
-    fn mod_computes_floored_modulo_and_handles_errors() {
+    fn modulo_ints_returns_floored_remainder() {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(mod 10 3)"), Ok(Val::Int(1)));
         assert_eq!(vm.eval_str("(mod -1 3)"), Ok(Val::Int(2)));
         assert_eq!(vm.eval_str("(mod 1 -3)"), Ok(Val::Int(-2)));
         assert_eq!(vm.eval_str("(mod -1 -3)"), Ok(Val::Int(-1)));
+    }
+
+    #[test]
+    fn modulo_floats_returns_floored_remainder() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(mod 5.5 2)"), Ok(Val::Float(1.5)));
         assert_eq!(vm.eval_str("(mod -0.5 2)"), Ok(Val::Float(1.5)));
+    }
+
+    #[test]
+    fn modulo_by_zero_returns_division_by_zero_error() {
+        let mut vm = Vm::new();
         assert_vm_err!(vm.eval_str("(mod 10 0)"), VmErrorKind::DivisionByZero);
         assert_vm_err!(vm.eval_str("(mod 10.0 0.0)"), VmErrorKind::DivisionByZero);
+    }
+
+    #[test]
+    fn modulo_min_int_by_neg_one_returns_overflow_error() {
+        let mut vm = Vm::new();
         assert_eq!(
             mod_fn(vm.heap_mut(), &[Val::Int(i64::MIN), Val::Int(-1)]),
             Err(VmErrorKind::IntegerOverflow)
         );
+    }
+
+    #[test]
+    fn modulo_with_too_few_args_returns_missing_argument_error() {
+        let mut vm = Vm::new();
         assert_vm_err!(vm.eval_str("(mod 1)"), VmErrorKind::MissingArgument);
+    }
+
+    #[test]
+    fn modulo_with_too_many_args_returns_too_many_arguments_error() {
+        let mut vm = Vm::new();
         assert_vm_err!(vm.eval_str("(mod 1 2 3)"), VmErrorKind::TooManyArguments);
     }
 
     #[test]
-    fn abs_min_and_max_handle_ints_and_floats() {
+    fn abs_returns_non_negative_magnitude() {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(abs -5)"), Ok(Val::Int(5)));
         assert_eq!(vm.eval_str("(abs 5)"), Ok(Val::Int(5)));
         assert_eq!(vm.eval_str("(abs -2.5)"), Ok(Val::Float(2.5)));
+    }
+
+    #[test]
+    fn abs_of_min_int_returns_overflow_error() {
+        let mut vm = Vm::new();
         assert_eq!(
             abs_fn(vm.heap_mut(), &[Val::Int(i64::MIN)]),
             Err(VmErrorKind::IntegerOverflow)
         );
-        assert_vm_err!(vm.eval_str("(abs)"), VmErrorKind::MissingArgument);
-        assert_vm_err!(vm.eval_str("(abs 1 2)"), VmErrorKind::TooManyArguments);
+    }
 
+    #[test]
+    fn abs_with_too_few_args_returns_missing_argument_error() {
+        let mut vm = Vm::new();
+        assert_vm_err!(vm.eval_str("(abs)"), VmErrorKind::MissingArgument);
+    }
+
+    #[test]
+    fn abs_with_too_many_args_returns_too_many_arguments_error() {
+        let mut vm = Vm::new();
+        assert_vm_err!(vm.eval_str("(abs 1 2)"), VmErrorKind::TooManyArguments);
+    }
+
+    #[test]
+    fn min_returns_smallest_number() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(min 3 1 2)"), Ok(Val::Int(1)));
         assert_eq!(vm.eval_str("(min 3 1.5 2)"), Ok(Val::Float(1.5)));
         assert_eq!(vm.eval_str("(min 5)"), Ok(Val::Int(5)));
-        assert_vm_err!(vm.eval_str("(min)"), VmErrorKind::MissingArgument);
+    }
 
+    #[test]
+    fn min_with_no_args_returns_missing_argument_error() {
+        let mut vm = Vm::new();
+        assert_vm_err!(vm.eval_str("(min)"), VmErrorKind::MissingArgument);
+    }
+
+    #[test]
+    fn max_returns_largest_number() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(max 3 1 2)"), Ok(Val::Int(3)));
         assert_eq!(vm.eval_str("(max 1 3.5 2)"), Ok(Val::Float(3.5)));
         assert_eq!(vm.eval_str("(max 5)"), Ok(Val::Int(5)));
+    }
+
+    #[test]
+    fn max_with_no_args_returns_missing_argument_error() {
+        let mut vm = Vm::new();
         assert_vm_err!(vm.eval_str("(max)"), VmErrorKind::MissingArgument);
     }
 
@@ -570,11 +668,16 @@ mod tests {
         assert_eq!(vm.eval_str("(<= 1 3 2)"), Ok(Val::Bool(false)));
         assert_eq!(vm.eval_str("(>= 3 2 2 1.5)"), Ok(Val::Bool(true)));
         assert_eq!(vm.eval_str("(>= 3 1 2)"), Ok(Val::Bool(false)));
+    }
+
+    #[test]
+    fn numeric_comparison_with_no_args_returns_missing_argument_error() {
+        let mut vm = Vm::new();
         assert_vm_err!(vm.eval_str("(>)"), VmErrorKind::MissingArgument);
     }
 
     #[test]
-    fn equal_and_not_equal_compare_values_and_mixed_numbers() {
+    fn equal_compares_values_and_mixed_numbers() {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(= 1 1 1)"), Ok(Val::Bool(true)));
         assert_eq!(vm.eval_str("(= 1 1.0)"), Ok(Val::Bool(true)));
@@ -582,21 +685,40 @@ mod tests {
         assert_eq!(vm.eval_str(r#"(= "a" "a")"#), Ok(Val::Bool(true)));
         assert_eq!(vm.eval_str("(= #true #false)"), Ok(Val::Bool(false)));
         assert_eq!(vm.eval_str("(= (vec 1 2) (vec 1 2))"), Ok(Val::Bool(true)));
-        assert_vm_err!(vm.eval_str("(=)"), VmErrorKind::MissingArgument);
+    }
 
+    #[test]
+    fn equal_with_no_args_returns_missing_argument_error() {
+        let mut vm = Vm::new();
+        assert_vm_err!(vm.eval_str("(=)"), VmErrorKind::MissingArgument);
+    }
+
+    #[test]
+    fn not_equal_detects_any_distinct_value() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(!= 1 2)"), Ok(Val::Bool(true)));
         assert_eq!(vm.eval_str("(!= 1 1)"), Ok(Val::Bool(false)));
         assert_eq!(vm.eval_str("(!= 1 1.0)"), Ok(Val::Bool(false)));
         assert_eq!(vm.eval_str("(!= 1 1 2)"), Ok(Val::Bool(true)));
         assert_eq!(vm.eval_str("(!= 1)"), Ok(Val::Bool(false)));
+    }
+
+    #[test]
+    fn not_equal_with_no_args_returns_missing_argument_error() {
+        let mut vm = Vm::new();
         assert_vm_err!(vm.eval_str("(!=)"), VmErrorKind::MissingArgument);
     }
 
     #[test]
-    fn eq_checks_identity_and_strict_primitives() {
+    fn identity_equality_requires_same_primitive_type_and_value() {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(eq? 1 1)"), Ok(Val::Bool(true)));
         assert_eq!(vm.eval_str("(eq? 1 1.0)"), Ok(Val::Bool(false)));
+    }
+
+    #[test]
+    fn identity_equality_compares_heap_objects_and_functions_by_identity() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(eq? + +)"), Ok(Val::Bool(true)));
         assert_eq!(vm.eval_str("(eq? + -)"), Ok(Val::Bool(false)));
         assert_eq!(vm.eval_str("(eq? (vec 1) (vec 1))"), Ok(Val::Bool(false)));
@@ -616,7 +738,17 @@ mod tests {
             vm.eval_str("(define f (lambda (x) x)) (eq? f f)"),
             Ok(Val::Bool(true))
         );
+    }
+
+    #[test]
+    fn identity_equality_with_too_few_args_returns_missing_argument_error() {
+        let mut vm = Vm::new();
         assert_vm_err!(vm.eval_str("(eq? 1)"), VmErrorKind::MissingArgument);
+    }
+
+    #[test]
+    fn identity_equality_with_too_many_args_returns_too_many_arguments_error() {
+        let mut vm = Vm::new();
         assert_vm_err!(vm.eval_str("(eq? 1 2 3)"), VmErrorKind::TooManyArguments);
     }
 
@@ -637,6 +769,11 @@ mod tests {
             res.formatted(vm.heap()).to_string(),
             "(#true #false #true #false)"
         );
+    }
+
+    #[test]
+    fn self_referential_closure_compares_equal_without_recursing_infinitely() {
+        let mut vm = Vm::new();
         let self_ref_res = vm
             .eval_str(
                 "
@@ -756,7 +893,17 @@ mod tests {
         assert_eq!(vm.eval_str("(not #false)"), Ok(Val::Bool(true)));
         assert_eq!(vm.eval_str("(not #true)"), Ok(Val::Bool(false)));
         assert_eq!(vm.eval_str("(not 0)"), Ok(Val::Bool(false)));
+    }
+
+    #[test]
+    fn not_with_too_few_args_returns_missing_argument_error() {
+        let mut vm = Vm::new();
         assert_vm_err!(vm.eval_str("(not)"), VmErrorKind::MissingArgument);
+    }
+
+    #[test]
+    fn not_with_too_many_args_returns_too_many_arguments_error() {
+        let mut vm = Vm::new();
         assert_vm_err!(
             vm.eval_str("(not #true #false)"),
             VmErrorKind::TooManyArguments

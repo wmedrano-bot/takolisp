@@ -337,11 +337,19 @@ mod tests {
     }
 
     #[test]
-    fn numbers_return_int_or_float() {
+    fn integer_literals_return_ints() {
         for (source, expected) in [
             ("42", Val::Int(42)),
             ("-7", Val::Int(-7)),
             ("+7", Val::Int(7)),
+        ] {
+            assert_eq!(read_one(source), Some(Ok(expected)), "{source}");
+        }
+    }
+
+    #[test]
+    fn float_literals_return_floats() {
+        for (source, expected) in [
             ("1.5", Val::Float(1.5)),
             ("-0.25", Val::Float(-0.25)),
             (".5", Val::Float(0.5)),

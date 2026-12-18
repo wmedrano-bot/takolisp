@@ -357,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn explicitly_marked_values_are_retained() {
+    fn explicitly_marked_value_retains_transitive_references() {
         let mut vm = Vm::default();
         let inner_str = alloc_str(&mut vm, "inner");
         let marked_pair = vm
@@ -365,13 +365,10 @@ mod tests {
             .pairs
             .insert(Pair::new(Val::String(inner_str), Val::Nil))
             .unwrap();
-        let bulk_a = alloc_str(&mut vm, "bulk-a");
-        let bulk_b = alloc_str(&mut vm, "bulk-b");
         let unmarked = alloc_str(&mut vm, "unmarked");
 
         let mut gc = GarbageCollector::new(&mut vm);
         gc.mark(Val::Pair(marked_pair));
-        gc.mark_all(&[Val::String(bulk_a), Val::Int(1), Val::String(bulk_b)]);
         gc.sweep();
 
         assert!(vm.heap.pairs.get(marked_pair).is_ok());
@@ -379,6 +376,20 @@ mod tests {
             vm.heap.strings.get(inner_str).map(SmolStr::as_str),
             Ok("inner")
         );
+        assert_eq!(vm.heap.strings.get(unmarked), Err(InvalidHandle));
+    }
+
+    #[test]
+    fn bulk_marked_values_are_retained() {
+        let mut vm = Vm::default();
+        let bulk_a = alloc_str(&mut vm, "bulk-a");
+        let bulk_b = alloc_str(&mut vm, "bulk-b");
+        let unmarked = alloc_str(&mut vm, "unmarked");
+
+        let mut gc = GarbageCollector::new(&mut vm);
+        gc.mark_all(&[Val::String(bulk_a), Val::Int(1), Val::String(bulk_b)]);
+        gc.sweep();
+
         assert_eq!(
             vm.heap.strings.get(bulk_a).map(SmolStr::as_str),
             Ok("bulk-a")
@@ -846,10 +857,10 @@ mod tests {
     }
 
     #[test]
-    fn deeply_nested_closures_and_bytecode_do_not_overflow_stack() {
+    fn deeply_nested_bytecode_does_not_overflow_stack() {
         const DEPTH: usize = 25_000;
         let mut vm = Vm::default();
-        let leaf = alloc_str(&mut vm, "deep-closure-leaf");
+        let leaf = alloc_str(&mut vm, "deep-bytecode-leaf");
         let dead = alloc_str(&mut vm, "dead");
 
         let mut bc = alloc_bytecode(
@@ -863,8 +874,26 @@ mod tests {
             bc = alloc_bytecode(&mut vm, vec![Instruction::MakeClosure(bc)]);
         }
 
+        vm.stack.push(Val::BytecodeFunction(bc));
+        GarbageCollector::new(&mut vm).sweep();
+
+        assert_eq!(
+            vm.heap.strings.get(leaf).map(SmolStr::as_str),
+            Ok("deep-bytecode-leaf")
+        );
+        assert!(vm.heap.bytecode_functions.get(bc).is_ok());
+        assert_eq!(vm.heap.strings.get(dead), Err(InvalidHandle));
+    }
+
+    #[test]
+    fn deeply_nested_closures_do_not_overflow_stack() {
+        const DEPTH: usize = 25_000;
+        let mut vm = Vm::default();
+        let leaf = alloc_str(&mut vm, "deep-closure-leaf");
+        let dead = alloc_str(&mut vm, "dead");
+
         let shared_bc = alloc_bytecode(&mut vm, vec![Instruction::Return]);
-        let mut head = Val::BytecodeFunction(bc);
+        let mut head = Val::String(leaf);
         for _ in 0..DEPTH {
             let upval = vm.heap.upvalues.insert(Upvalue::Closed(head)).unwrap();
             let closure = alloc_closure(&mut vm, shared_bc, vec![upval]);
@@ -878,7 +907,6 @@ mod tests {
             vm.heap.strings.get(leaf).map(SmolStr::as_str),
             Ok("deep-closure-leaf")
         );
-        assert!(vm.heap.bytecode_functions.get(bc).is_ok());
         assert!(vm.heap.bytecode_functions.get(shared_bc).is_ok());
         assert_eq!(vm.heap.strings.get(dead), Err(InvalidHandle));
     }

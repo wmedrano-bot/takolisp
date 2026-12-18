@@ -103,11 +103,21 @@ mod tests {
     use crate::{Vm, error::assert_vm_err};
 
     #[test]
-    fn pair_accessors_read_car_and_cdr() {
+    fn cons_creates_formatted_pair() {
         let mut vm = Vm::new();
         let val = vm.eval_str("(cons 1 2)").unwrap();
         assert_eq!(val.formatted(vm.heap()).to_string(), "(1 . 2)");
+    }
+
+    #[test]
+    fn car_returns_first_element_of_pair() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(car (cons 1 2))"), Ok(Val::Int(1)));
+    }
+
+    #[test]
+    fn cdr_returns_second_element_of_pair() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(cdr (cons 1 2))"), Ok(Val::Int(2)));
     }
 
@@ -143,9 +153,14 @@ mod tests {
     }
 
     #[test]
-    fn cons_with_wrong_arity_returns_argument_error() {
+    fn cons_with_too_few_args_returns_missing_argument_error() {
         let mut vm = Vm::new();
         assert_vm_err!(vm.eval_str("(cons 1)"), VmErrorKind::MissingArgument);
+    }
+
+    #[test]
+    fn cons_with_too_many_args_returns_too_many_arguments_error() {
+        let mut vm = Vm::new();
         assert_vm_err!(vm.eval_str("(cons 1 2 3)"), VmErrorKind::TooManyArguments);
     }
 

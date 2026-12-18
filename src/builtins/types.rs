@@ -227,23 +227,74 @@ mod tests {
     use crate::{Vm, error::assert_vm_err};
 
     #[test]
-    fn type_predicates_and_type_of_classify_all_values() {
+    fn nil_predicate_matches_only_nil() {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(nil? (begin))"), Ok(Val::Bool(true)));
         assert_eq!(vm.eval_str("(nil? #false)"), Ok(Val::Bool(false)));
+    }
+
+    #[test]
+    fn bool_predicate_matches_only_booleans() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(bool? #false)"), Ok(Val::Bool(true)));
         assert_eq!(vm.eval_str("(bool? 0)"), Ok(Val::Bool(false)));
+    }
+
+    #[test]
+    fn int_predicate_matches_only_integers() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(int? 42)"), Ok(Val::Bool(true)));
         assert_eq!(vm.eval_str("(int? 42.0)"), Ok(Val::Bool(false)));
+    }
+
+    #[test]
+    fn float_predicate_matches_only_floats() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(float? 42.0)"), Ok(Val::Bool(true)));
         assert_eq!(vm.eval_str("(float? 42)"), Ok(Val::Bool(false)));
+    }
+
+    #[test]
+    fn number_predicate_matches_ints_and_floats() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(number? 42)"), Ok(Val::Bool(true)));
         assert_eq!(vm.eval_str("(number? 42.0)"), Ok(Val::Bool(true)));
         assert_eq!(vm.eval_str(r#"(number? "42")"#), Ok(Val::Bool(false)));
+    }
+
+    #[test]
+    fn string_predicate_matches_only_strings() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str(r#"(string? "hi")"#), Ok(Val::Bool(true)));
+    }
+
+    #[test]
+    fn symbol_predicate_matches_only_symbols() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(symbol? (type-of 1))"), Ok(Val::Bool(true)));
+    }
+
+    #[test]
+    fn pair_predicate_matches_only_pairs() {
+        let mut vm = Vm::new();
+        assert_eq!(vm.eval_str("(pair? (cons 1 2))"), Ok(Val::Bool(true)));
+        assert_eq!(vm.eval_str("(pair? (list 1))"), Ok(Val::Bool(true)));
+        assert_eq!(vm.eval_str("(pair? (list))"), Ok(Val::Bool(false)));
+        assert_eq!(vm.eval_str("(pair? (vec 1))"), Ok(Val::Bool(false)));
+    }
+
+    #[test]
+    fn vec_predicate_matches_only_vecs() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(vec? (vec 1))"), Ok(Val::Bool(true)));
         assert_eq!(vm.eval_str("(vec? 1)"), Ok(Val::Bool(false)));
+        assert_eq!(vm.eval_str("(vec? (list 1))"), Ok(Val::Bool(false)));
+        assert_eq!(vm.eval_str("(vec? (cons 1 2))"), Ok(Val::Bool(false)));
+    }
+
+    #[test]
+    fn fn_predicate_matches_all_callable_values() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(fn? +)"), Ok(Val::Bool(true)));
         assert_eq!(vm.eval_str("(fn? (lambda (x) x))"), Ok(Val::Bool(true)));
         assert_eq!(
@@ -251,7 +302,11 @@ mod tests {
             Ok(Val::Bool(true))
         );
         assert_eq!(vm.eval_str("(fn? 1)"), Ok(Val::Bool(false)));
+    }
 
+    #[test]
+    fn type_of_returns_type_symbol_for_each_value_kind() {
+        let mut vm = Vm::new();
         assert_eq!(
             vm.eval_str("(type-of (begin))"),
             Ok(Val::Symbol(Symbol::NIL))
@@ -299,19 +354,6 @@ mod tests {
     }
 
     #[test]
-    fn pair_and_vec_predicates_match_only_their_respective_types() {
-        let mut vm = Vm::new();
-        assert_eq!(vm.eval_str("(pair? (cons 1 2))"), Ok(Val::Bool(true)));
-        assert_eq!(vm.eval_str("(pair? (list 1))"), Ok(Val::Bool(true)));
-        assert_eq!(vm.eval_str("(pair? (list))"), Ok(Val::Bool(false)));
-        assert_eq!(vm.eval_str("(pair? (vec 1))"), Ok(Val::Bool(false)));
-
-        assert_eq!(vm.eval_str("(vec? (vec 1))"), Ok(Val::Bool(true)));
-        assert_eq!(vm.eval_str("(vec? (list 1))"), Ok(Val::Bool(false)));
-        assert_eq!(vm.eval_str("(vec? (cons 1 2))"), Ok(Val::Bool(false)));
-    }
-
-    #[test]
     fn list_predicate_distinguishes_proper_improper_and_cyclic_lists() {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(list? (list))"), Ok(Val::Bool(true)));
@@ -329,7 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn str_int_and_float_convert_values() {
+    fn str_concatenates_formatted_values() {
         let mut vm = Vm::new();
         let Val::String(empty) = vm.eval_str("(str)").unwrap() else {
             panic!("expected string");
@@ -345,11 +387,20 @@ mod tests {
             vm.heap().strings.get(formatted).map(SmolStr::as_str),
             Ok("x = 42, ok=#true, xs=(1 2), vs=(vec 3 4)")
         );
+    }
 
+    #[test]
+    fn int_converts_numbers_and_numeric_strings() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(int 42)"), Ok(Val::Int(42)));
         assert_eq!(vm.eval_str("(int 3.9)"), Ok(Val::Int(3)));
         assert_eq!(vm.eval_str("(int -3.9)"), Ok(Val::Int(-3)));
         assert_eq!(vm.eval_str(r#"(int " -12 ")"#), Ok(Val::Int(-12)));
+    }
+
+    #[test]
+    fn int_with_invalid_string_returns_invalid_value_error() {
+        let mut vm = Vm::new();
         let err = vm.eval_str(r#"(int "nope")"#).unwrap_err();
         assert_vm_err!(
             Err::<Val, _>(err),
@@ -358,6 +409,11 @@ mod tests {
                 actual: Val::String(h),
             } if vm.heap().strings.get(h).map(SmolStr::as_str) == Ok("nope")
         );
+    }
+
+    #[test]
+    fn int_with_non_finite_float_returns_invalid_value_error() {
+        let mut vm = Vm::new();
         assert!(matches!(
             int_fn(vm.heap_mut(), &[Val::Float(f64::NAN)]),
             Err(VmErrorKind::InvalidValue {
@@ -372,10 +428,20 @@ mod tests {
                 actual: Val::Float(f64::INFINITY),
             })
         );
+    }
+
+    #[test]
+    fn int_with_out_of_range_float_returns_overflow_error() {
+        let mut vm = Vm::new();
         assert_eq!(
             int_fn(vm.heap_mut(), &[Val::Float(1e30)]),
             Err(VmErrorKind::IntegerOverflow)
         );
+    }
+
+    #[test]
+    fn int_with_invalid_type_returns_type_error() {
+        let mut vm = Vm::new();
         assert_vm_err!(
             vm.eval_str("(int #true)"),
             VmErrorKind::InvalidType {
@@ -383,10 +449,19 @@ mod tests {
                 actual: Val::Bool(true),
             }
         );
+    }
 
+    #[test]
+    fn float_converts_numbers_and_numeric_strings() {
+        let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(float 42)"), Ok(Val::Float(42.0)));
         assert_eq!(vm.eval_str("(float 3.5)"), Ok(Val::Float(3.5)));
         assert_eq!(vm.eval_str(r#"(float " 2.25 ")"#), Ok(Val::Float(2.25)));
+    }
+
+    #[test]
+    fn float_with_invalid_string_returns_invalid_value_error() {
+        let mut vm = Vm::new();
         let err = vm.eval_str(r#"(float "nope")"#).unwrap_err();
         assert_vm_err!(
             Err::<Val, _>(err),

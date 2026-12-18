@@ -57,3 +57,78 @@ pub enum UpvalueSource {
     /// A capture slot in the immediately enclosing closure.
     Capture(usize),
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opening_distinct_stack_indices_allocates_separate_open_upvalues() {
+        let mut slab = Slab::default();
+        let mut open = OpenUpvalues::default();
+
+        let u2 = open.open(2, &mut slab).unwrap();
+        let u0 = open.open(0, &mut slab).unwrap();
+        let u1 = open.open(1, &mut slab).unwrap();
+
+        assert_ne!(u0, u1);
+        assert_ne!(u1, u2);
+        assert_ne!(u0, u2);
+        assert!(matches!(slab.get(u0), Ok(Upvalue::Open(0))));
+        assert!(matches!(slab.get(u1), Ok(Upvalue::Open(1))));
+        assert!(matches!(slab.get(u2), Ok(Upvalue::Open(2))));
+    }
+
+    #[test]
+    fn opening_same_stack_index_reuses_existing_upvalue() {
+        let mut slab = Slab::default();
+        let mut open = OpenUpvalues::default();
+
+        let first = open.open(3, &mut slab).unwrap();
+        let second = open.open(3, &mut slab).unwrap();
+
+        assert_eq!(first, second);
+        assert_eq!(slab.iter().count(), 1);
+    }
+
+    #[test]
+    fn closing_open_upvalues_captures_stack_values() {
+        let mut slab = Slab::default();
+        let mut open = OpenUpvalues::default();
+
+        let u0 = open.open(0, &mut slab).unwrap();
+        let u2 = open.open(2, &mut slab).unwrap();
+        let stack = [Val::Int(10), Val::Int(20), Val::Int(30)];
+
+        open.close(&stack, &mut slab);
+
+        assert!(matches!(slab.get(u0), Ok(Upvalue::Closed(Val::Int(10)))));
+        assert!(matches!(slab.get(u2), Ok(Upvalue::Closed(Val::Int(30)))));
+    }
+
+    #[test]
+    fn closing_open_upvalue_out_of_bounds_defaults_to_undefined() {
+        let mut slab = Slab::default();
+        let mut open = OpenUpvalues::default();
+
+        let u5 = open.open(5, &mut slab).unwrap();
+        open.close(&[Val::Int(10)], &mut slab);
+
+        assert!(matches!(slab.get(u5), Ok(Upvalue::Closed(Val::Undefined))));
+    }
+
+    #[test]
+    fn closing_stale_upvalue_handle_is_ignored_without_panicking() {
+        let mut slab = Slab::default();
+        let mut open = OpenUpvalues::default();
+
+        let u0 = open.open(0, &mut slab).unwrap();
+        let u1 = open.open(1, &mut slab).unwrap();
+        slab.retain(|h| h != u0);
+
+        open.close(&[Val::Int(10), Val::Int(20)], &mut slab);
+
+        assert!(slab.get(u0).is_err());
+        assert!(matches!(slab.get(u1), Ok(Upvalue::Closed(Val::Int(20)))));
+    }
+}

@@ -131,7 +131,7 @@ mod tests {
     }
 
     #[test]
-    fn str_slice_uses_char_indices_and_validates_bounds() {
+    fn string_slice_extracts_char_indexed_substring() {
         let mut vm = Vm::new();
         assert_eq!(eval_string(&mut vm, r#"(str-slice "hello" 1 4)"#), "ell");
         assert_eq!(eval_string(&mut vm, r#"(str-slice "hello" 2)"#), "llo");
@@ -140,6 +140,11 @@ mod tests {
             eval_string(&mut vm, r#"(str-slice "héllo 🐙" 1 7)"#),
             "éllo 🐙"
         );
+    }
+
+    #[test]
+    fn string_slice_out_of_bounds_returns_index_out_of_bounds_error() {
+        let mut vm = Vm::new();
         assert_vm_err!(
             vm.eval_str(r#"(str-slice "hello" -1)"#),
             VmErrorKind::IndexOutOfBounds { index: -1, len: 5 }
@@ -148,6 +153,11 @@ mod tests {
             vm.eval_str(r#"(str-slice "hello" 0 6)"#),
             VmErrorKind::IndexOutOfBounds { index: 6, len: 5 }
         );
+    }
+
+    #[test]
+    fn string_slice_with_start_greater_than_end_returns_invalid_value_error() {
+        let mut vm = Vm::new();
         assert_vm_err!(
             vm.eval_str(r#"(str-slice "hello" 4 2)"#),
             VmErrorKind::InvalidValue {
@@ -155,10 +165,20 @@ mod tests {
                 actual: Val::Int(4),
             }
         );
+    }
+
+    #[test]
+    fn string_slice_with_too_few_args_returns_missing_argument_error() {
+        let mut vm = Vm::new();
         assert_vm_err!(
             vm.eval_str(r#"(str-slice "hello")"#),
             VmErrorKind::MissingArgument
         );
+    }
+
+    #[test]
+    fn string_slice_with_too_many_args_returns_too_many_arguments_error() {
+        let mut vm = Vm::new();
         assert_vm_err!(
             vm.eval_str(r#"(str-slice "hello" 0 1 2)"#),
             VmErrorKind::TooManyArguments
@@ -166,22 +186,27 @@ mod tests {
     }
 
     #[test]
-    fn str_split_handles_delimiters_and_empty_separator() {
+    fn string_split_breaks_string_at_delimiter() {
         let mut vm = Vm::new();
         let val = vm.eval_str(r#"(str-split "a,b,c" ",")"#).unwrap();
         assert_eq!(val.formatted(vm.heap()).to_string(), r#"("a" "b" "c")"#);
-        let val = vm.eval_str(r#"(str-split "hé" "")"#).unwrap();
-        assert_eq!(val.formatted(vm.heap()).to_string(), r#"("h" "é")"#);
         let val = vm.eval_str(r#"(str-split "abc" "-")"#).unwrap();
         assert_eq!(val.formatted(vm.heap()).to_string(), r#"("abc")"#);
         let val = vm.eval_str(r#"(str-split "aaa" "aa")"#).unwrap();
         assert_eq!(val.formatted(vm.heap()).to_string(), r#"("" "a")"#);
+    }
+
+    #[test]
+    fn string_split_with_empty_separator_returns_characters_or_nil_for_empty() {
+        let mut vm = Vm::new();
+        let val = vm.eval_str(r#"(str-split "hé" "")"#).unwrap();
+        assert_eq!(val.formatted(vm.heap()).to_string(), r#"("h" "é")"#);
         let val = vm.eval_str(r#"(str-split "" "")"#).unwrap();
         assert_eq!(val.formatted(vm.heap()).to_string(), "nil");
     }
 
     #[test]
-    fn str_contains_and_str_trim_work() {
+    fn string_contains_reports_substring_presence() {
         let mut vm = Vm::new();
         assert_eq!(
             vm.eval_str(r#"(str-contains? "takolisp" "lisp")"#),
@@ -191,10 +216,20 @@ mod tests {
             vm.eval_str(r#"(str-contains? "takolisp" "scheme")"#),
             Ok(Val::Bool(false))
         );
+    }
+
+    #[test]
+    fn string_trim_strips_surrounding_whitespace() {
+        let mut vm = Vm::new();
         assert_eq!(
             eval_string(&mut vm, r#"(str-trim "  hello \n\t ")"#),
             "hello"
         );
+    }
+
+    #[test]
+    fn string_trim_with_non_string_returns_type_error() {
+        let mut vm = Vm::new();
         assert_vm_err!(
             vm.eval_str("(str-trim 42)"),
             VmErrorKind::InvalidType {

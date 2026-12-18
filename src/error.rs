@@ -494,7 +494,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_error_displays_source_line_and_caret() {
+    fn single_line_parse_error_displays_source_line_and_caret() {
         let mut vm = Vm::new();
 
         let err = vm.eval_str("(define m.x 1)").unwrap_err();
@@ -508,13 +508,21 @@ mod tests {
             err.to_string(),
             "parse error: invalid define target\n  |\n2 | (define m.y 2)\n  |         ^^^"
         );
+    }
 
+    #[test]
+    fn multiline_parse_error_displays_spanning_caret() {
+        let mut vm = Vm::new();
         let err = vm.eval_str("(if\n #true)").unwrap_err();
         assert_eq!(
             err.to_string(),
             "parse error: expected 2 or 3 arguments but got 1\n  |\n1 | / (if\n2 | |  #true)\n  | |_______^"
         );
+    }
 
+    #[test]
+    fn crlf_parse_error_strips_carriage_return_in_snippet() {
+        let mut vm = Vm::new();
         let err = vm
             .eval_str("(define x 1)\r\n(define m.y 2)\r\n")
             .unwrap_err();
@@ -525,16 +533,28 @@ mod tests {
     }
 
     #[test]
-    fn builtin_errors_display_readably() {
-        let mut vm = Vm::new();
-        let abc = vm.heap_mut().strings.insert(SmolStr::new("abc")).unwrap();
+    fn unit_vm_error_kinds_display_expected_messages() {
         assert_eq!(VmErrorKind::DivisionByZero.to_string(), "division by zero");
         assert_eq!(VmErrorKind::HeapOverflow.to_string(), "heap overflow");
         assert_eq!(VmErrorKind::InvalidHandle.to_string(), "invalid handle");
         assert_eq!(
+            VmErrorKind::BorrowConflict.to_string(),
+            "value is already borrowed"
+        );
+    }
+
+    #[test]
+    fn index_out_of_bounds_displays_index_and_length() {
+        assert_eq!(
             VmErrorKind::IndexOutOfBounds { index: 5, len: 3 }.to_string(),
             "index 5 out of bounds for length 3"
         );
+    }
+
+    #[test]
+    fn invalid_value_formatted_resolves_heap_values() {
+        let mut vm = Vm::new();
+        let abc = vm.heap_mut().strings.insert(SmolStr::new("abc")).unwrap();
         let invalid_val_err = VmError::from(VmErrorKind::InvalidValue {
             expected: "integer string",
             actual: Val::String(abc),
@@ -543,18 +563,32 @@ mod tests {
             invalid_val_err.formatted(&vm).to_string(),
             r#"invalid value: expected integer string, got "abc""#
         );
+    }
+
+    #[test]
+    fn invalid_value_unformatted_displays_handle_placeholder() {
+        let mut vm = Vm::new();
+        let abc = vm.heap_mut().strings.insert(SmolStr::new("abc")).unwrap();
+        let invalid_val_err = VmError::from(VmErrorKind::InvalidValue {
+            expected: "integer string",
+            actual: Val::String(abc),
+        });
         assert_eq!(
             invalid_val_err.to_string(),
             "invalid value: expected integer string, got #<string#0>"
         );
-        assert_eq!(
-            VmErrorKind::BorrowConflict.to_string(),
-            "value is already borrowed"
-        );
+    }
+
+    #[test]
+    fn io_write_stdout_error_displays_os_reason() {
         assert_eq!(
             VmErrorKind::IoError(IoError::WriteStdout(std::io::ErrorKind::BrokenPipe)).to_string(),
             "could not write to stdout: broken pipe"
         );
+    }
+
+    #[test]
+    fn not_implemented_error_displays_feature_name() {
         assert_eq!(
             VmErrorKind::NotImplemented("closures").to_string(),
             "not implemented: closures"
@@ -599,16 +633,19 @@ mod tests {
     }
 
     #[test]
-    fn stack_trace_display_handles_empty_and_moduleless_frames() {
+    fn empty_stack_trace_omits_trace_section() {
+        let empty_err = VmError::from(VmErrorKind::DivisionByZero);
+        assert_eq!(empty_err.to_string(), "division by zero");
+        assert_eq!(StackTrace::default().to_string(), "");
+    }
+
+    #[test]
+    fn moduleless_native_frame_displays_without_module_name() {
         fn noop(_: &mut crate::Heap, _: &[Val]) -> Result<Val, VmErrorKind> {
             Ok(Val::Nil)
         }
         static NATIVE: crate::val::function::NativeFunction =
             crate::val::function::NativeFunction::new("", noop, "");
-
-        let empty_err = VmError::from(VmErrorKind::DivisionByZero);
-        assert_eq!(empty_err.to_string(), "division by zero");
-        assert_eq!(StackTrace::default().to_string(), "");
 
         let native_err = VmError {
             kind: VmErrorKind::MissingArgument,

@@ -159,18 +159,30 @@ mod tests {
     use crate::symbol;
 
     #[test]
-    fn module_stores_and_looks_up_globals() {
+    fn missing_global_lookup_returns_none() {
+        let module = Module::new(ModuleId::USER);
+        assert_eq!(module.get(&symbol!("x")), None);
+    }
+
+    #[test]
+    fn inserting_global_stores_value_for_lookup() {
         let mut module = Module::new(ModuleId::USER);
         let x = symbol!("x");
-        assert_eq!(module.get(&x), None);
         assert_eq!(module.insert(x, Val::Int(42)), None);
         assert_eq!(module.get(&x), Some(Val::Int(42)));
+    }
+
+    #[test]
+    fn overwriting_global_returns_previous_value() {
+        let mut module = Module::new(ModuleId::USER);
+        let x = symbol!("x");
+        module.insert(x, Val::Int(42));
         assert_eq!(module.insert(x, Val::Int(99)), Some(Val::Int(42)));
         assert_eq!(module.get(&x), Some(Val::Int(99)));
     }
 
     #[test]
-    fn with_values_populates_initial_globals() {
+    fn module_created_with_values_contains_initial_globals() {
         let module = Module::with_values(
             ModuleId::USER,
             [(symbol!("x"), Val::Int(1)), (symbol!("y"), Val::Int(2))],
@@ -182,14 +194,17 @@ mod tests {
     }
 
     #[test]
-    fn module_tracks_internal_and_file_identity() {
+    fn internal_module_records_internal_module_id() {
         let user_mod = Module::new(ModuleId::USER);
         assert_eq!(user_mod.id(), &ModuleId::internal(symbol!("user")));
 
         let core = symbol!("core");
         let core_mod = Module::internal(core);
         assert_eq!(core_mod.id(), &ModuleId::Internal(core));
+    }
 
+    #[test]
+    fn file_module_records_file_module_id() {
         let file_mod = Module::from_file("examples/hello.tl");
         assert_eq!(
             file_mod.id(),
@@ -198,7 +213,7 @@ mod tests {
     }
 
     #[test]
-    fn module_id_file_normalizes_paths() {
+    fn file_module_id_normalizes_relative_and_redundant_paths() {
         assert_eq!(
             ModuleId::file("./examples/./sub/../hello.tl"),
             ModuleId::file("examples/hello.tl")
@@ -215,24 +230,37 @@ mod tests {
     }
 
     #[test]
-    fn module_stores_and_looks_up_imports() {
+    fn new_module_has_no_imports() {
+        let module = Module::new(ModuleId::USER);
+        assert!(module.imports().is_empty());
+        assert_eq!(module.get_import(&symbol!("math")), None);
+    }
+
+    #[test]
+    fn importing_alias_stores_module_id_for_lookup() {
         let mut module = Module::new(ModuleId::USER);
         let math = symbol!("math");
-        assert!(module.imports().is_empty());
-        assert_eq!(module.get_import(&math), None);
-
         let math_mod = ModuleId::internal(math);
+
         assert_eq!(module.import(math, math_mod.clone()), None);
         assert_eq!(module.get_import(&math), Some(&math_mod));
         assert_eq!(module.imports().get(&math), Some(&math_mod));
+    }
 
+    #[test]
+    fn overwriting_import_alias_returns_previous_module_id() {
+        let mut module = Module::new(ModuleId::USER);
+        let math = symbol!("math");
+        let math_mod = ModuleId::internal(math);
         let file_math_mod = ModuleId::file("lib/math.tl");
+
+        module.import(math, math_mod.clone());
         assert_eq!(module.import(math, file_math_mod.clone()), Some(math_mod));
         assert_eq!(module.get_import(&math), Some(&file_math_mod));
     }
 
     #[test]
-    fn module_tracks_loaded_state_with_expected_defaults() {
+    fn internal_module_starts_in_loaded_state() {
         let user_mod = Module::new(ModuleId::USER);
         assert_eq!(user_mod.load_state(), LoadState::Loaded);
         assert!(user_mod.is_loaded());
@@ -240,10 +268,18 @@ mod tests {
         let internal_mod = Module::internal(symbol!("core"));
         assert_eq!(internal_mod.load_state(), LoadState::Loaded);
         assert!(internal_mod.is_loaded());
+    }
 
-        let mut file_mod = Module::from_file("examples/hello.tl");
+    #[test]
+    fn file_module_starts_in_unloaded_state() {
+        let file_mod = Module::from_file("examples/hello.tl");
         assert_eq!(file_mod.load_state(), LoadState::Unloaded);
         assert!(!file_mod.is_loaded());
+    }
+
+    #[test]
+    fn updating_load_state_transitions_loaded_flag() {
+        let mut file_mod = Module::from_file("examples/hello.tl");
 
         file_mod.set_load_state(LoadState::Loading);
         assert_eq!(file_mod.load_state(), LoadState::Loading);
