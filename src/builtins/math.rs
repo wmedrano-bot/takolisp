@@ -777,9 +777,10 @@ mod tests {
         let self_ref_res = vm
             .eval_str(
                 "
+                (import vec)
                 (let ((v (vec)))
                   (define self-ref (lambda () v))
-                  (vec-push! v self-ref)
+                  (vec.push! v self-ref)
                   (list (= self-ref self-ref) (eq? self-ref self-ref)))
                 ",
             )
@@ -794,7 +795,7 @@ mod tests {
     fn self_referential_vec_compares_equal_without_recursing_infinitely() {
         let mut vm = Vm::new();
         assert_eq!(
-            vm.eval_str("(define xs (vec 1)) (vec-push! xs xs) (= xs xs)"),
+            vm.eval_str("(import vec) (define xs (vec 1)) (vec.push! xs xs) (= xs xs)"),
             Ok(Val::Bool(true))
         );
     }

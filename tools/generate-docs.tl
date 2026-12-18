@@ -9,24 +9,15 @@
 
 (import meta)
 (import fs)
+(import str)
 
 ;; --- String & list utilities -------------------------------------------------
 
-(define (str-join sep parts)
-  (if (empty? parts)
-      ""
-      (if (empty? (rest parts))
-          (first parts)
-          (str (first parts) sep (str-join sep (rest parts))))))
-
-(define (str-replace s from to)
-  (str-join to (str-split s from)))
-
 (define (escape-html s)
-  (str-replace
-    (str-replace
-      (str-replace
-        (str-replace s "&" "&amp;")
+  (str.replace
+    (str.replace
+      (str.replace
+        (str.replace s "&" "&amp;")
         "<" "&lt;")
       ">" "&gt;")
     "\"" "&quot;"))
@@ -46,17 +37,17 @@
 (define (symbol-slug name)
   (if (= name "-")
       "minus"
-      (str-replace
-        (str-replace
-          (str-replace
-            (str-replace
-              (str-replace
-                (str-replace
-                  (str-replace
-                    (str-replace
-                      (str-replace
-                        (str-replace
-                          (str-replace name "!=" "not-eq")
+      (str.replace
+        (str.replace
+          (str.replace
+            (str.replace
+              (str.replace
+                (str.replace
+                  (str.replace
+                    (str.replace
+                      (str.replace
+                        (str.replace
+                          (str.replace name "!=" "not-eq")
                           "<=" "lte")
                         ">=" "gte")
                       "<" "lt")
@@ -122,7 +113,11 @@
           "UTF-8 file input and output. Load with (import fs)."
           (if (= mod 'meta)
               "Runtime module, binding, and docstring introspection. Load with (import meta)."
-              (str "Built-in module. Load with (import " (str mod) ").")))))
+              (if (= mod 'str)
+                  "UTF-8 string manipulation utilities. Load with (import str)."
+                  (if (= mod 'vec)
+                      "In-place vector mutation utilities. Load with (import vec)."
+                      (str "Built-in module. Load with (import " (str mod) ").")))))))
 
 (define (qualified-label mod name-str)
   (if (= mod 'global)
@@ -166,9 +161,9 @@
         (display-html (qualified-label mod name-str)))
     (if (empty? doc)
         (render-entry id display-html (str "(" name-str ")") "")
-        (let ((lines (str-split doc "\n"))
+        (let ((lines (str.split doc "\n"))
               (sig (first lines))
-              (desc (str-trim (str-join "\n" (rest lines)))))
+              (desc (str.trim (str.join (rest lines) "\n"))))
           (render-entry id display-html sig desc)))))
 
 (define (render-special-forms-section)
@@ -179,7 +174,7 @@
        "  </div>\n"
        "  <p class=\"section-note\">Core syntax handled directly by the compiler rather than bound as functions in <code>global</code>.</p>\n"
        "  <div class=\"entries\">\n"
-       (str-join "\n" (map-list render-special-form-entry special-forms))
+       (str.join (map-list render-special-form-entry special-forms) "\n")
        "\n  </div>\n"
        "</section>"))
 
@@ -200,7 +195,7 @@
          import-badge
          "  </div>\n"
          "  <div class=\"entries\">\n"
-         (str-join "\n" (map-list (lambda (sym) (render-binding-entry mod sym)) bindings))
+         (str.join (map-list (lambda (sym) (render-binding-entry mod sym)) bindings) "\n")
          "\n  </div>\n"
          "</section>")))
 
@@ -208,13 +203,14 @@
   (str "<details class=\"nav-group\" open>\n"
        "  <summary><a href=\"#special-forms\">Special Forms</a> <span class=\"nav-count\">" (len special-forms) "</span></summary>\n"
        "  <ul>\n"
-       (str-join "\n"
+       (str.join
          (map-list
            (lambda (form)
              (let ((name (nth form 0))
                    (id (str "sf-" (symbol-slug name))))
                (str "    <li><a href=\"#" (escape-html id) "\"><code>" (escape-html name) "</code></a></li>")))
-           special-forms))
+           special-forms)
+         "\n")
        "\n  </ul>\n"
        "</details>"))
 
@@ -225,25 +221,27 @@
     (str "<details class=\"nav-group\" open>\n"
          "  <summary><a href=\"#" sec-id "\">" (escape-html mod-str) "</a> <span class=\"nav-count\">" (len bindings) "</span></summary>\n"
          "  <ul>\n"
-         (str-join "\n"
+         (str.join
            (map-list
              (lambda (sym)
                (let ((name-str (str sym))
                      (id (str "fn-" mod-str "-" (symbol-slug name-str))))
                  (str "    <li><a href=\"#" (escape-html id) "\"><code>" (escape-html (qualified-plain mod name-str)) "</code></a></li>")))
-             bindings))
+             bindings)
+           "\n")
          "\n  </ul>\n"
          "</details>")))
 
 (define (render-quick-jump mods)
   (str "<nav class=\"quick-jump\" aria-label=\"Sections\">\n"
        "  <a href=\"#special-forms\">Special Forms</a>\n"
-       (str-join "\n"
+       (str.join
          (map-list
            (lambda (mod)
              (let ((mod-str (str mod)))
                (str "  <a href=\"#mod-" (escape-html mod-str) "\">" (escape-html mod-str) "</a>")))
-           mods))
+           mods)
+         "\n")
        "\n</nav>"))
 
 ;; --- Embedded CSS ------------------------------------------------------------
@@ -652,10 +650,10 @@ code, pre {
         (total-forms (len special-forms))
         (sidebar-html (str (render-sidebar-special-forms)
                            "\n"
-                           (str-join "\n" (map-list render-sidebar-module mods))))
+                           (str.join (map-list render-sidebar-module mods) "\n")))
         (sections-html (str (render-special-forms-section)
                             "\n"
-                            (str-join "\n" (map-list render-module-section mods)))))
+                            (str.join (map-list render-module-section mods) "\n"))))
     (str "<!DOCTYPE html>\n"
          "<html lang=\"en\">\n"
          "<head>\n"

@@ -1,5 +1,5 @@
 use crate::{
-    Heap, Module,
+    Heap, Module, ModuleId,
     error::VmErrorKind,
     val::{Val, function::NativeFunction},
 };
@@ -10,17 +10,16 @@ mod io;
 mod math;
 pub mod meta;
 mod pair;
-mod string;
+pub mod string;
 mod types;
-mod vec;
+pub mod vec;
 
 pub use collection::*;
 pub use io::*;
 pub use math::*;
 pub use pair::*;
-pub use string::*;
 pub use types::*;
-pub use vec::*;
+pub use vec::VEC_FN;
 
 const BUILTINS: &[&NativeFunction] = &[
     // Math, comparisons, and equality
@@ -48,10 +47,6 @@ const BUILTINS: &[&NativeFunction] = &[
     &SET_CDR_FN,
     &LIST_FN,
     &VEC_FN,
-    &VEC_PUSH_FN,
-    &VEC_POP_FN,
-    &VEC_SET_FN,
-    &VEC_CLEAR_FN,
     &LEN_FN,
     &EMPTY_FN,
     &FIRST_FN,
@@ -59,11 +54,6 @@ const BUILTINS: &[&NativeFunction] = &[
     &REST_FN,
     &NTH_FN,
     &CONCAT_FN,
-    // Strings
-    &STR_SLICE_FN,
-    &STR_SPLIT_FN,
-    &STR_CONTAINS_FN,
-    &STR_TRIM_FN,
     // Type predicates and conversions
     &IS_NIL_FN,
     &IS_BOOL_FN,
@@ -85,10 +75,21 @@ const BUILTINS: &[&NativeFunction] = &[
     &PRINTLN_FN,
 ];
 
-pub fn register(module: &mut Module, heap: &mut Heap) {
-    for &func in BUILTINS {
-        module.insert(heap.symbols.intern(func.name()), Val::NativeFunction(func));
-    }
+pub(crate) fn register_module(
+    id: ModuleId,
+    builtins: &[&'static NativeFunction],
+    heap: &mut Heap,
+) -> Module {
+    Module::with_values(
+        id,
+        builtins
+            .iter()
+            .map(|&func| (heap.symbols.intern(func.name()), Val::NativeFunction(func))),
+    )
+}
+
+pub fn register(heap: &mut Heap) -> Module {
+    register_module(ModuleId::GLOBAL, BUILTINS, heap)
 }
 
 #[inline]
@@ -130,7 +131,13 @@ mod tests {
 
     #[test]
     fn all_builtins_have_matching_docstrings() {
-        for &func in BUILTINS.iter().chain(fs::BUILTINS).chain(meta::BUILTINS) {
+        for &func in BUILTINS
+            .iter()
+            .chain(fs::BUILTINS)
+            .chain(meta::BUILTINS)
+            .chain(string::BUILTINS)
+            .chain(vec::BUILTINS)
+        {
             let name = func.name();
             assert!(!name.is_empty(), "builtin has an empty name");
             let doc = func.docstring();
@@ -151,7 +158,13 @@ mod tests {
 
     #[test]
     fn all_builtins_do_not_require_heap_allocation() {
-        for func in BUILTINS.iter().chain(fs::BUILTINS).chain(meta::BUILTINS) {
+        for func in BUILTINS
+            .iter()
+            .chain(fs::BUILTINS)
+            .chain(meta::BUILTINS)
+            .chain(string::BUILTINS)
+            .chain(vec::BUILTINS)
+        {
             let name = func.name();
             let sym = Symbol::try_inline(name)
                 .unwrap_or_else(|| panic!("builtin `{name}` should fit inline or static"));
@@ -181,19 +194,27 @@ mod tests {
             Err(VmErrorKind::InvalidHandle)
         );
         assert_eq!(
-            STR_SLICE_FN.eval(&mut heap, &[foreign, Val::Int(0)]),
+            string::SLICE_FN.eval(&mut heap, &[foreign, Val::Int(0)]),
             Err(VmErrorKind::InvalidHandle)
         );
         assert_eq!(
-            STR_SPLIT_FN.eval(&mut heap, &[foreign, foreign]),
+            string::SPLIT_FN.eval(&mut heap, &[foreign, foreign]),
             Err(VmErrorKind::InvalidHandle)
         );
         assert_eq!(
-            STR_CONTAINS_FN.eval(&mut heap, &[foreign, foreign]),
+            string::JOIN_FN.eval(&mut heap, &[Val::Nil, foreign]),
             Err(VmErrorKind::InvalidHandle)
         );
         assert_eq!(
-            STR_TRIM_FN.eval(&mut heap, std::slice::from_ref(&foreign)),
+            string::REPLACE_FN.eval(&mut heap, &[foreign, foreign, foreign]),
+            Err(VmErrorKind::InvalidHandle)
+        );
+        assert_eq!(
+            string::CONTAINS_FN.eval(&mut heap, &[foreign, foreign]),
+            Err(VmErrorKind::InvalidHandle)
+        );
+        assert_eq!(
+            string::TRIM_FN.eval(&mut heap, std::slice::from_ref(&foreign)),
             Err(VmErrorKind::InvalidHandle)
         );
         assert_eq!(
@@ -287,6 +308,11 @@ mod tests {
             CONCAT_FN.eval(&mut heap, std::slice::from_ref(&foreign)),
             Err(VmErrorKind::InvalidHandle)
         );
+        let sep = Val::String(heap.strings.insert(SmolStr::new(",")).unwrap());
+        assert_eq!(
+            string::JOIN_FN.eval(&mut heap, &[foreign, sep]),
+            Err(VmErrorKind::InvalidHandle)
+        );
         assert_eq!(
             EQUAL_FN.eval(&mut heap, &[foreign, foreign]),
             Err(VmErrorKind::InvalidHandle)
@@ -351,19 +377,19 @@ mod tests {
         let mut heap = Heap::default();
 
         assert_eq!(
-            VEC_PUSH_FN.eval(&mut heap, &[foreign, Val::Int(2)]),
+            vec::PUSH_FN.eval(&mut heap, &[foreign, Val::Int(2)]),
             Err(VmErrorKind::InvalidHandle)
         );
         assert_eq!(
-            VEC_POP_FN.eval(&mut heap, std::slice::from_ref(&foreign)),
+            vec::POP_FN.eval(&mut heap, std::slice::from_ref(&foreign)),
             Err(VmErrorKind::InvalidHandle)
         );
         assert_eq!(
-            VEC_SET_FN.eval(&mut heap, &[foreign, Val::Int(0), Val::Int(9)]),
+            vec::SET_FN.eval(&mut heap, &[foreign, Val::Int(0), Val::Int(9)]),
             Err(VmErrorKind::InvalidHandle)
         );
         assert_eq!(
-            VEC_CLEAR_FN.eval(&mut heap, std::slice::from_ref(&foreign)),
+            vec::CLEAR_FN.eval(&mut heap, std::slice::from_ref(&foreign)),
             Err(VmErrorKind::InvalidHandle)
         );
         assert_eq!(
@@ -392,6 +418,11 @@ mod tests {
         );
         assert_eq!(
             CONCAT_FN.eval(&mut heap, std::slice::from_ref(&foreign)),
+            Err(VmErrorKind::InvalidHandle)
+        );
+        let sep = Val::String(heap.strings.insert(SmolStr::new(",")).unwrap());
+        assert_eq!(
+            string::JOIN_FN.eval(&mut heap, &[foreign, sep]),
             Err(VmErrorKind::InvalidHandle)
         );
         assert_eq!(

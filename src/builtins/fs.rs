@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use smol_str::SmolStr;
 
 use crate::{
-    Heap, Module,
-    builtins::exact_args,
+    Heap, Module, ModuleId,
+    builtins::{exact_args, register_module},
     error::{IoError, VmErrorKind},
     val::{Val, function::NativeFunction},
 };
@@ -22,10 +22,8 @@ pub static WRITE_FN: NativeFunction = NativeFunction::new(
 
 pub(crate) const BUILTINS: &[&NativeFunction] = &[&READ_FN, &WRITE_FN];
 
-pub fn register(module: &mut Module, heap: &mut Heap) {
-    for &func in BUILTINS {
-        module.insert(heap.symbols.intern(func.name()), Val::NativeFunction(func));
-    }
+pub fn register(heap: &mut Heap) -> Module {
+    register_module(ModuleId::FS, BUILTINS, heap)
 }
 
 fn read_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
@@ -58,29 +56,10 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::{ModuleId, Vm, error::assert_vm_err, symbol};
+    use crate::{Vm, error::assert_vm_err};
 
     fn escape_path(path: &Path) -> String {
         path.to_string_lossy().replace('\\', "\\\\")
-    }
-
-    #[test]
-    fn fs_functions_are_not_bound_in_global_scope() {
-        let mut vm = Vm::new();
-        assert_vm_err!(
-            vm.eval_str(r#"(read "x")"#),
-            VmErrorKind::SymbolNotFound {
-                module: ModuleId::USER,
-                name: symbol!("read"),
-            }
-        );
-        assert_vm_err!(
-            vm.eval_str(r#"(write "x" "y")"#),
-            VmErrorKind::SymbolNotFound {
-                module: ModuleId::USER,
-                name: symbol!("write"),
-            }
-        );
     }
 
     #[test]

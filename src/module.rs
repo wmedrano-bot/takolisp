@@ -39,7 +39,9 @@ impl ModuleId {
     pub const FS: Self = Self::Internal(Symbol::FS);
     pub const GLOBAL: Self = Self::Internal(Symbol::GLOBAL);
     pub const META: Self = Self::Internal(Symbol::META);
+    pub const STR: Self = Self::Internal(Symbol::STR);
     pub const USER: Self = Self::Internal(Symbol::USER);
+    pub const VEC: Self = Self::Internal(Symbol::VEC);
 
     pub fn internal(name: impl Into<Symbol>) -> Self {
         Self::Internal(name.into())

@@ -98,6 +98,7 @@ impl Symbol {
     pub(crate) const FS: Symbol = symbol!("fs");
     pub(crate) const GLOBAL: Symbol = symbol!("global");
     pub(crate) const META: Symbol = symbol!("meta");
+    pub(crate) const STR: Symbol = symbol!("str");
     pub(crate) const USER: Symbol = symbol!("user");
 }
 
@@ -187,18 +188,11 @@ const MAX_INLINE_LEN: usize = 7;
 
 const STATIC_SYMBOLS: &[&str] = &[
     "bindings",
+    "contains?",
     "docstring",
     "set-car!",
     "set-cdr!",
-    "str-contains?",
-    "str-slice",
-    "str-split",
-    "str-trim",
     "undefined",
-    "vec-clear!",
-    "vec-pop!",
-    "vec-push!",
-    "vec-set!",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -337,18 +331,11 @@ mod tests {
         let empty = SymbolTable::new();
         for name in [
             "bindings",
+            "contains?",
             "docstring",
             "set-car!",
             "set-cdr!",
-            "str-contains?",
-            "str-slice",
-            "str-split",
-            "str-trim",
             "undefined",
-            "vec-clear!",
-            "vec-pop!",
-            "vec-push!",
-            "vec-set!",
         ] {
             let sym = table.intern(name);
             assert!(!sym.is_interned());

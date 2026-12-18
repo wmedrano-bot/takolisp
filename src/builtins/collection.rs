@@ -43,11 +43,11 @@ pub static CONCAT_FN: NativeFunction = NativeFunction::new(
     "(concat coll ...)\nReturn a new list or vec formed by concatenating collections of the same kind (nil with no arguments).",
 );
 
-fn for_each_list_elem(
+pub(crate) fn try_for_each_list_elem(
     val: &Val,
     pairs: &Slab<Pair>,
     expected_type: &'static str,
-    mut f: impl FnMut(&Val),
+    mut f: impl FnMut(&Val) -> Result<(), VmErrorKind>,
 ) -> Result<(), VmErrorKind> {
     let mut slow = match val {
         Val::Nil => return Ok(()),
@@ -63,7 +63,7 @@ fn for_each_list_elem(
     let mut advance_slow = false;
     loop {
         let pair = pairs.get(fast)?;
-        f(&pair.car);
+        f(&pair.car)?;
         match &pair.cdr {
             Val::Nil => return Ok(()),
             Val::Pair(next) => fast = *next,
@@ -85,6 +85,18 @@ fn for_each_list_elem(
             });
         }
     }
+}
+
+fn for_each_list_elem(
+    val: &Val,
+    pairs: &Slab<Pair>,
+    expected_type: &'static str,
+    mut f: impl FnMut(&Val),
+) -> Result<(), VmErrorKind> {
+    try_for_each_list_elem(val, pairs, expected_type, |elem| {
+        f(elem);
+        Ok(())
+    })
 }
 
 fn len_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {

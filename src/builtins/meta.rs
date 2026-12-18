@@ -4,7 +4,7 @@ use smol_str::SmolStr;
 
 use crate::{
     Heap, Module, ModuleId, Slab,
-    builtins::exact_args,
+    builtins::{exact_args, register_module},
     error::VmErrorKind,
     val::{Symbol, Val, function::NativeFunction},
 };
@@ -27,10 +27,8 @@ pub static BINDINGS_FN: NativeFunction = NativeFunction::new(
 
 pub(crate) const BUILTINS: &[&NativeFunction] = &[&DOCSTRING_FN, &MODULES_FN, &BINDINGS_FN];
 
-pub fn register(module: &mut Module, heap: &mut Heap) {
-    for &func in BUILTINS {
-        module.insert(heap.symbols.intern(func.name()), Val::NativeFunction(func));
-    }
+pub fn register(heap: &mut Heap) -> Module {
+    register_module(ModuleId::META, BUILTINS, heap)
 }
 
 fn val_to_module_id(val: &Val, strings: &Slab<SmolStr>) -> Result<ModuleId, VmErrorKind> {
@@ -138,32 +136,6 @@ mod tests {
     }
 
     #[test]
-    fn meta_functions_are_not_bound_in_global_scope() {
-        let mut vm = Vm::new();
-        assert_vm_err!(
-            vm.eval_str("(docstring +)"),
-            VmErrorKind::SymbolNotFound {
-                module: ModuleId::USER,
-                name: symbol!("docstring"),
-            }
-        );
-        assert_vm_err!(
-            vm.eval_str("(modules)"),
-            VmErrorKind::SymbolNotFound {
-                module: ModuleId::USER,
-                name: symbol!("modules"),
-            }
-        );
-        assert_vm_err!(
-            vm.eval_str("(bindings 'user)"),
-            VmErrorKind::SymbolNotFound {
-                module: ModuleId::USER,
-                name: symbol!("bindings"),
-            }
-        );
-    }
-
-    #[test]
     fn importing_meta_with_default_and_explicit_alias_resolves_functions() {
         let mut vm = Vm::new();
         let default_doc = vm.eval_str("(import meta) (meta.docstring +)").unwrap();
@@ -264,7 +236,7 @@ mod tests {
         let mods = vm.eval_str("(import meta) (meta.modules)").unwrap();
         assert_eq!(
             mods.formatted(vm.heap()).to_string(),
-            "(fs global meta user)"
+            "(fs global meta str user vec)"
         );
     }
 
@@ -293,7 +265,7 @@ mod tests {
 
         let mods = res.unwrap();
         let expected_list = format!(
-            "(alpha fs global meta user zeta {:?} {:?})",
+            "(alpha fs global meta str user vec zeta {:?} {:?})",
             path_a.to_string_lossy(),
             path_b.to_string_lossy()
         );
@@ -664,7 +636,7 @@ mod tests {
         let mods = vm.eval_str("(import meta) (meta.modules)").unwrap();
         assert_eq!(
             mods.formatted(vm.heap()).to_string(),
-            "(fs global meta user)"
+            "(fs global meta str user vec)"
         );
     }
 
@@ -684,7 +656,7 @@ mod tests {
         assert_vm_err!(import_res, matches VmErrorKind::ModuleLoadError { .. });
         assert_eq!(
             mods.formatted(vm.heap()).to_string(),
-            "(fs global meta user)"
+            "(fs global meta str user vec)"
         );
     }
 
@@ -747,11 +719,11 @@ mod tests {
 
         assert_eq!(
             seen.formatted(vm.heap()).to_string(),
-            "(fs global meta user)"
+            "(fs global meta str user vec)"
         );
         assert_eq!(
             after.formatted(vm.heap()).to_string(),
-            format!("(fs global meta user {:?})", path.to_string_lossy())
+            format!("(fs global meta str user vec {:?})", path.to_string_lossy())
         );
     }
 

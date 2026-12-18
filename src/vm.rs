@@ -51,15 +51,17 @@ pub(crate) struct CallFrame {
 impl Vm {
     pub fn new() -> Vm {
         let mut vm = Vm::default();
-        let mut fs_module = Module::new(ModuleId::FS);
-        builtins::fs::register(&mut fs_module, &mut vm.heap);
-        vm.heap.modules.insert(ModuleId::FS, fs_module);
-        let mut global_module = Module::new(ModuleId::GLOBAL);
-        builtins::register(&mut global_module, &mut vm.heap);
-        vm.heap.modules.insert(ModuleId::GLOBAL, global_module);
-        let mut meta_module = Module::new(ModuleId::META);
-        builtins::meta::register(&mut meta_module, &mut vm.heap);
-        vm.heap.modules.insert(ModuleId::META, meta_module);
+        let all_builtins = [
+            builtins::fs::register,
+            builtins::register,
+            builtins::meta::register,
+            builtins::string::register,
+            builtins::vec::register,
+        ];
+        for register in all_builtins {
+            let module = register(&mut vm.heap);
+            vm.heap.modules.insert(module.id().clone(), module);
+        }
         vm.module_or_init(&ModuleId::USER);
         vm
     }
@@ -934,11 +936,12 @@ mod tests {
         let res = vm
             .eval_str(
                 "
+                (import vec)
                 (define (make-counter start)
                   (let ((state (vec start)))
                     (list
                       (lambda ()
-                        (vec-set! state 0 (+ (nth state 0) 1))
+                        (vec.set! state 0 (+ (nth state 0) 1))
                         (nth state 0))
                       (lambda ()
                         (nth state 0)))))

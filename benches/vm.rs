@@ -106,15 +106,16 @@ fn bench_string_churn(c: &mut Criterion) {
     let mut vm = Vm::new();
     vm.eval_str(
         r#"
+        (import str)
         (define (churn n acc)
           (if (<= n 0)
             acc
-            (let ((s (str-trim (str "  item-" n ",alpha,beta  "))))
-              (let ((parts (str-split s ",")))
-                (let ((head (str-slice (first parts) 0 4)))
+            (let ((s (str.trim (str "  item-" n ",alpha,beta  "))))
+              (let ((parts (str.split s ",")))
+                (let ((head (str.slice (first parts) 0 4)))
                   (churn (- n 1)
                     (+ acc
-                      (if (str-contains? s head) (len s) 0)
+                      (if (str.contains? s head) (len s) 0)
                       (len (last parts)))))))))
         "#,
     )
