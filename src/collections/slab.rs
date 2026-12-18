@@ -66,12 +66,12 @@ impl<T> Slab<T> {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (Handle<T>, &T)> {
-        self.entries
-            .iter()
-            .enumerate()
-            .flat_map(|(idx, entry)| {
-                entry.value.as_ref().map(|obj| (Handle::new(idx as u32, entry.generation), obj))
-            })
+        self.entries.iter().enumerate().flat_map(|(idx, entry)| {
+            entry
+                .value
+                .as_ref()
+                .map(|obj| (Handle::new(idx as u32, entry.generation), obj))
+        })
     }
 
     pub fn slots_count(&self) -> usize {

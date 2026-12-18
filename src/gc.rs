@@ -1,5 +1,9 @@
+use std::marker::PhantomData;
+
+use smol_str::SmolStr;
+
 use crate::{
-    Handle, Vm,
+    Handle, Slab, Vm,
     collections::IntSet,
     heap::Heap,
     upvalue::Upvalue,
@@ -11,52 +15,116 @@ use crate::{
 
 pub struct GarbageCollector<'a> {
     heap: &'a mut Heap,
-    strings: IntSet,
-    pairs: IntSet,
-    vecs: IntSet,
-    bytecode_functions: IntSet,
-    closure_functions: IntSet,
-    upvalues: IntSet,
+    state: MarkState,
 }
 
 impl<'a> GarbageCollector<'a> {
     #[must_use]
     pub fn new(vm: &'a mut Vm) -> Self {
         let heap = &mut vm.heap;
-        let strings = IntSet::with_capacity(heap.strings.slots_count());
-        let pairs = IntSet::with_capacity(heap.pairs.slots_count());
-        let vecs = IntSet::with_capacity(heap.vecs.slots_count());
-        let bytecode_functions = IntSet::with_capacity(heap.bytecode_functions.slots_count());
-        let closure_functions = IntSet::with_capacity(heap.closure_functions.slots_count());
-        let upvalues = IntSet::with_capacity(heap.upvalues.slots_count());
-        let mut gc = GarbageCollector {
-            heap,
-            strings,
-            pairs,
-            vecs,
-            bytecode_functions,
-            closure_functions,
-            upvalues,
-        };
+        let mut state = MarkState::new(heap);
         for module in vm.modules.values() {
             for val in module.values() {
-                gc.mark(val);
+                state.mark(heap, val);
             }
         }
-        gc.mark_all(&vm.stack);
-        gc
+        for val in vm.stack.iter().copied() {
+            state.mark(heap, val);
+        }
+        state.drain(heap);
+        GarbageCollector { heap, state }
     }
 
     pub fn mark(&mut self, val: Val) {
-        // TODO: Guard fn mark against deep recursion.
+        self.state.mark(self.heap, val);
+        self.state.drain(self.heap);
+    }
+
+    pub fn mark_all(&mut self, vals: &[Val]) {
+        for val in vals {
+            self.state.mark(self.heap, *val);
+        }
+        self.state.drain(self.heap);
+    }
+
+    pub fn sweep(self) {
+        self.heap
+            .strings
+            .retain(|handle| self.state.strings.is_marked(handle));
+        self.heap
+            .pairs
+            .retain(|handle| self.state.pairs.is_marked(handle));
+        self.heap
+            .vecs
+            .retain(|handle| self.state.vecs.is_marked(handle));
+        self.heap
+            .bytecode_functions
+            .retain(|handle| self.state.bytecode_functions.is_marked(handle));
+        self.heap
+            .closure_functions
+            .retain(|handle| self.state.closure_functions.is_marked(handle));
+        self.heap
+            .upvalues
+            .retain(|handle| self.state.upvalues.is_marked(handle));
+    }
+}
+
+struct MarkState {
+    strings: SlabMarker<SmolStr>,
+    pairs: SlabMarker<Pair>,
+    vecs: SlabMarker<Vec<Val>>,
+    bytecode_functions: SlabMarker<BytecodeFunction>,
+    closure_functions: SlabMarker<ClosureFunction>,
+    upvalues: SlabMarker<Upvalue>,
+    work_list: Vec<WorkItem>,
+}
+
+#[derive(Copy, Clone)]
+enum WorkItem {
+    Pair(Handle<Pair>),
+    Vec(Handle<Vec<Val>>),
+    BytecodeFunction(Handle<BytecodeFunction>),
+    ClosureFunction(Handle<ClosureFunction>),
+}
+
+impl MarkState {
+    fn new(heap: &Heap) -> Self {
+        Self {
+            strings: SlabMarker::new(&heap.strings),
+            pairs: SlabMarker::new(&heap.pairs),
+            vecs: SlabMarker::new(&heap.vecs),
+            bytecode_functions: SlabMarker::new(&heap.bytecode_functions),
+            closure_functions: SlabMarker::new(&heap.closure_functions),
+            upvalues: SlabMarker::new(&heap.upvalues),
+            work_list: Vec::new(),
+        }
+    }
+
+    fn mark(&mut self, heap: &Heap, val: Val) {
         match val {
             Val::String(handle) => {
-                self.strings.insert(handle.index()).ok();
+                self.strings.mark(&heap.strings, handle);
             }
-            Val::Pair(handle) => self.mark_pair(handle),
-            Val::Vec(handle) => self.mark_vec(handle),
-            Val::BytecodeFunction(handle) => self.mark_bytecode(handle),
-            Val::ClosureFunction(handle) => self.mark_closure(handle),
+            Val::Pair(handle) => {
+                if self.pairs.mark(&heap.pairs, handle).is_some() {
+                    self.work_list.push(WorkItem::Pair(handle));
+                }
+            }
+            Val::Vec(handle) => {
+                if self.vecs.mark(&heap.vecs, handle).is_some() {
+                    self.work_list.push(WorkItem::Vec(handle));
+                }
+            }
+            Val::BytecodeFunction(handle) => self.mark_bytecode(heap, handle),
+            Val::ClosureFunction(handle) => {
+                if self
+                    .closure_functions
+                    .mark(&heap.closure_functions, handle)
+                    .is_some()
+                {
+                    self.work_list.push(WorkItem::ClosureFunction(handle));
+                }
+            }
             // Non garbage collected values.
             Val::Nil
             | Val::Undefined
@@ -68,165 +136,108 @@ impl<'a> GarbageCollector<'a> {
         }
     }
 
-    pub fn mark_all(&mut self, vals: &[Val]) {
-        for val in vals {
-            self.mark(*val);
+    fn mark_bytecode(&mut self, heap: &Heap, handle: Handle<BytecodeFunction>) {
+        if self
+            .bytecode_functions
+            .mark(&heap.bytecode_functions, handle)
+            .is_some()
+        {
+            self.work_list.push(WorkItem::BytecodeFunction(handle));
         }
     }
 
-    fn mark_pair(&mut self, handle: Handle<Pair>) {
-        if self.pairs.insert(handle.index()) != Ok(true) {
-            return;
-        }
-        let Ok(pair) = self.heap.pairs.get(handle).copied() else {
-            std::hint::cold_path();
-            self.pairs.remove(handle.index());
-            return;
-        };
-        self.mark(pair.car);
-        self.mark(pair.cdr);
-    }
-
-    fn mark_vec(&mut self, handle: Handle<Vec<Val>>) {
-        if self.vecs.insert(handle.index()) != Ok(true) {
-            return;
-        }
-        let count = {
-            let Ok(vec) = self.heap.vecs.get(handle) else {
-                std::hint::cold_path();
-                self.vecs.remove(handle.index());
-                return;
-            };
-            vec.len()
-        };
-        let mut idx = 0;
-        while idx < count {
-            let Ok(vec) = self.heap.vecs.get(handle) else {
-                std::hint::cold_path();
-                return;
-            };
-            const BATCH_SIZE: usize = 16;
-            let mut batch = [Val::Undefined; BATCH_SIZE];
-            let mut current_batch_len = 0;
-            while idx < count && current_batch_len < batch.len() {
-                let val = vec[idx];
-                idx += 1;
-                if has_gc(val) {
-                    batch[current_batch_len] = val;
-                    current_batch_len += 1;
+    fn drain(&mut self, heap: &Heap) {
+        while let Some(item) = self.work_list.pop() {
+            match item {
+                WorkItem::Pair(handle) => {
+                    let Ok(pair) = heap.pairs.get(handle) else {
+                        std::hint::cold_path();
+                        continue;
+                    };
+                    self.mark(heap, pair.car);
+                    self.mark(heap, pair.cdr);
+                }
+                WorkItem::Vec(handle) => {
+                    let Ok(vec) = heap.vecs.get(handle) else {
+                        std::hint::cold_path();
+                        continue;
+                    };
+                    for &val in vec {
+                        self.mark(heap, val);
+                    }
+                }
+                WorkItem::BytecodeFunction(handle) => {
+                    let Ok(bytecode_function) = heap.bytecode_functions.get(handle) else {
+                        std::hint::cold_path();
+                        continue;
+                    };
+                    for instruction in bytecode_function.instructions().iter() {
+                        match instruction {
+                            Instruction::PushConst(val) => self.mark(heap, *val),
+                            Instruction::MakeClosure(handle) => self.mark_bytecode(heap, *handle),
+                            Instruction::Define(_)
+                            | Instruction::SetLocal(_)
+                            | Instruction::Lookup(_, _)
+                            | Instruction::LookupLocal(_)
+                            | Instruction::LookupUpvalue(_)
+                            | Instruction::Eval(_)
+                            | Instruction::Pop(_)
+                            | Instruction::Jump(_)
+                            | Instruction::JumpIfNot(_)
+                            | Instruction::JumpIfFalseOrPop(_)
+                            | Instruction::JumpIfTrueOrPop(_)
+                            | Instruction::MarkLoaded(_)
+                            | Instruction::EnsureLoaded(_)
+                            | Instruction::Return => {}
+                        }
+                    }
+                }
+                WorkItem::ClosureFunction(handle) => {
+                    let Ok(closure) = heap.closure_functions.get(handle) else {
+                        std::hint::cold_path();
+                        continue;
+                    };
+                    for &upvalue_handle in &closure.upvalues {
+                        if let Some(Upvalue::Closed(val)) =
+                            self.upvalues.mark(&heap.upvalues, upvalue_handle)
+                        {
+                            self.mark(heap, *val);
+                        }
+                    }
+                    self.mark_bytecode(heap, closure.bytecode);
                 }
             }
-            self.mark_all(&batch[..current_batch_len]);
         }
-    }
-
-    fn mark_bytecode(&mut self, handle: Handle<BytecodeFunction>) {
-        if self.bytecode_functions.insert(handle.index()) != Ok(true) {
-            return;
-        }
-        let Ok(bytecode_function) = self.heap.bytecode_functions.get(handle) else {
-            std::hint::cold_path();
-            self.bytecode_functions.remove(handle.index());
-            return;
-        };
-        let instructions = bytecode_function.instructions().clone();
-        for instruction in instructions.iter() {
-            match instruction {
-                Instruction::PushConst(val) => self.mark(*val),
-                Instruction::MakeClosure(handle) => self.mark(Val::BytecodeFunction(*handle)),
-                Instruction::Define(_)
-                | Instruction::SetLocal(_)
-                | Instruction::Lookup(_, _)
-                | Instruction::LookupLocal(_)
-                | Instruction::LookupUpvalue(_)
-                | Instruction::Eval(_)
-                | Instruction::Pop(_)
-                | Instruction::Jump(_)
-                | Instruction::JumpIfNot(_)
-                | Instruction::JumpIfFalseOrPop(_)
-                | Instruction::JumpIfTrueOrPop(_)
-                | Instruction::MarkLoaded(_)
-                | Instruction::EnsureLoaded(_)
-                | Instruction::Return => {}
-            }
-        }
-    }
-
-    fn mark_closure(&mut self, handle: Handle<ClosureFunction>) {
-        if self.closure_functions.insert(handle.index()) != Ok(true) {
-            return;
-        }
-        let (function_handle, upvalue_count) = {
-            let Ok(closure) = self.heap.closure_functions.get(handle) else {
-                std::hint::cold_path();
-                self.closure_functions.remove(handle.index());
-                return;
-            };
-            (closure.bytecode, closure.upvalues.len())
-        };
-        let mut idx = 0;
-        while idx < upvalue_count {
-            let Ok(closure) = self.heap.closure_functions.get(handle) else {
-                std::hint::cold_path();
-                return;
-            };
-            const BATCH_SIZE: usize = 16;
-            let mut batch = [Val::Undefined; BATCH_SIZE];
-            let mut current_batch_len = 0;
-            while idx < upvalue_count && current_batch_len < batch.len() {
-                let upvalue_handle = closure.upvalues[idx];
-                idx += 1;
-                if self.upvalues.insert(upvalue_handle.index()) != Ok(true) {
-                    continue;
-                }
-                let Ok(upvalue) = self.heap.upvalues.get(upvalue_handle) else {
-                    std::hint::cold_path();
-                    self.upvalues.remove(upvalue_handle.index());
-                    continue;
-                };
-                if let Upvalue::Closed(val) = upvalue
-                    && has_gc(*val)
-                {
-                    batch[current_batch_len] = *val;
-                    current_batch_len += 1;
-                }
-            }
-            self.mark_all(&batch[..current_batch_len]);
-        }
-        self.mark_bytecode(function_handle);
-    }
-
-    pub fn sweep(self) {
-        let heap = self.heap;
-        heap.strings
-            .retain(|handle| self.strings.contains(handle.index()));
-        heap.pairs
-            .retain(|handle| self.pairs.contains(handle.index()));
-        heap.vecs
-            .retain(|handle| self.vecs.contains(handle.index()));
-        heap.bytecode_functions
-            .retain(|handle| self.bytecode_functions.contains(handle.index()));
-        heap.closure_functions
-            .retain(|handle| self.closure_functions.contains(handle.index()));
-        heap.upvalues
-            .retain(|handle| self.upvalues.contains(handle.index()));
     }
 }
 
-fn has_gc(val: Val) -> bool {
-    match val {
-        Val::Nil
-        | Val::Undefined
-        | Val::Bool(_)
-        | Val::Int(_)
-        | Val::Float(_)
-        | Val::Symbol(_)
-        | Val::NativeFunction(_) => false,
-        Val::String(_)
-        | Val::Pair(_)
-        | Val::Vec(_)
-        | Val::BytecodeFunction(_)
-        | Val::ClosureFunction(_) => true,
+pub struct SlabMarker<T> {
+    marked: IntSet,
+    _t: PhantomData<T>,
+}
+
+impl<T> SlabMarker<T> {
+    fn new(slab: &Slab<T>) -> SlabMarker<T> {
+        SlabMarker {
+            marked: IntSet::with_capacity(slab.slots_count()),
+            _t: PhantomData,
+        }
+    }
+
+    fn is_marked(&self, handle: Handle<T>) -> bool {
+        self.marked.contains(handle.index())
+    }
+
+    fn mark<'a>(&mut self, slab: &'a Slab<T>, handle: Handle<T>) -> Option<&'a T> {
+        if self.marked.insert(handle.index()) != Ok(true) {
+            return None;
+        }
+        let Ok(obj) = slab.get(handle) else {
+            std::hint::cold_path();
+            self.marked.remove(handle.index());
+            return None;
+        };
+        Some(obj)
     }
 }
 
@@ -786,5 +797,89 @@ mod tests {
 
         assert!(vm.heap.strings.get(kept).is_ok());
         assert_eq!(vm.heap.strings.get(dropped), Err(InvalidHandle));
+    }
+
+    #[test]
+    fn deeply_nested_pairs_do_not_overflow_stack() {
+        const DEPTH: usize = 100_000;
+        let mut vm = Vm::default();
+        let leaf = alloc_str(&mut vm, "deep-leaf");
+        let dead = alloc_str(&mut vm, "dead");
+
+        let mut head = Val::String(leaf);
+        for _ in 0..DEPTH {
+            let pair = vm.heap.pairs.insert(Pair::new(Val::Nil, head)).unwrap();
+            head = Val::Pair(pair);
+        }
+
+        vm.stack.push(head);
+        GarbageCollector::new(&mut vm).sweep();
+
+        assert_eq!(
+            vm.heap.strings.get(leaf).map(SmolStr::as_str),
+            Ok("deep-leaf")
+        );
+        assert_eq!(vm.heap.strings.get(dead), Err(InvalidHandle));
+    }
+
+    #[test]
+    fn deeply_nested_vecs_do_not_overflow_stack() {
+        const DEPTH: usize = 50_000;
+        let mut vm = Vm::default();
+        let leaf = alloc_str(&mut vm, "deep-vec-leaf");
+        let dead = alloc_str(&mut vm, "dead");
+
+        let mut head = Val::String(leaf);
+        for _ in 0..DEPTH {
+            let v = vm.heap.vecs.insert(vec![head]).unwrap();
+            head = Val::Vec(v);
+        }
+
+        vm.stack.push(head);
+        GarbageCollector::new(&mut vm).sweep();
+
+        assert_eq!(
+            vm.heap.strings.get(leaf).map(SmolStr::as_str),
+            Ok("deep-vec-leaf")
+        );
+        assert_eq!(vm.heap.strings.get(dead), Err(InvalidHandle));
+    }
+
+    #[test]
+    fn deeply_nested_closures_and_bytecode_do_not_overflow_stack() {
+        const DEPTH: usize = 25_000;
+        let mut vm = Vm::default();
+        let leaf = alloc_str(&mut vm, "deep-closure-leaf");
+        let dead = alloc_str(&mut vm, "dead");
+
+        let mut bc = alloc_bytecode(
+            &mut vm,
+            vec![
+                Instruction::PushConst(Val::String(leaf)),
+                Instruction::Return,
+            ],
+        );
+        for _ in 0..DEPTH {
+            bc = alloc_bytecode(&mut vm, vec![Instruction::MakeClosure(bc)]);
+        }
+
+        let shared_bc = alloc_bytecode(&mut vm, vec![Instruction::Return]);
+        let mut head = Val::BytecodeFunction(bc);
+        for _ in 0..DEPTH {
+            let upval = vm.heap.upvalues.insert(Upvalue::Closed(head)).unwrap();
+            let closure = alloc_closure(&mut vm, shared_bc, vec![upval]);
+            head = Val::ClosureFunction(closure);
+        }
+
+        vm.stack.push(head);
+        GarbageCollector::new(&mut vm).sweep();
+
+        assert_eq!(
+            vm.heap.strings.get(leaf).map(SmolStr::as_str),
+            Ok("deep-closure-leaf")
+        );
+        assert!(vm.heap.bytecode_functions.get(bc).is_ok());
+        assert!(vm.heap.bytecode_functions.get(shared_bc).is_ok());
+        assert_eq!(vm.heap.strings.get(dead), Err(InvalidHandle));
     }
 }
