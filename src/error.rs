@@ -632,7 +632,7 @@ mod tests {
         assert_eq!(
             err.formatted(&vm).to_string(),
             concat!(
-                "symbol `missing-very-long-symbol` not found in module global\n",
+                "symbol `missing-very-long-symbol` not found in module user\n",
                 "stack trace:\n",
                 "  0: #<fn very-long-caller-name> (user)\n",
                 "  1: #<fn> (user)",

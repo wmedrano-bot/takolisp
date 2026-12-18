@@ -398,15 +398,21 @@ impl<'a> Compiler<'a> {
             return Ok(());
         }
 
-        // 4. Local module lookup
+        // 4. Module lookup: local module, fallback to global if defined there, otherwise local module.
         let current_module = self
             .modules
             .get(&self.module)
             .ok_or_else(|| CompilerError::ModuleNotFound(self.module.clone()))?;
         let target_module = if current_module.get(ident).is_some() {
             self.module.clone()
-        } else {
+        } else if self
+            .modules
+            .get(&ModuleId::GLOBAL)
+            .is_some_and(|global| global.get(ident).is_some())
+        {
             ModuleId::GLOBAL
+        } else {
+            self.module.clone()
         };
         self.push(Instruction::Lookup(target_module, *ident));
         Ok(())
@@ -580,12 +586,16 @@ mod tests {
     }
 
     #[test]
-    fn lookup_non_parameter_emits_lookup_global() {
+    fn lookup_defined_only_in_global_module_emits_global_lookup() {
         let mut heap = Heap::default();
+        let mut modules = HashMap::from([(
+            ModuleId::GLOBAL,
+            Module::with_values(ModuleId::GLOBAL, [(symbol!("+"), Val::Int(0))]),
+        )]);
         let ast = Ast::parse_in(ModuleId::USER, "+", &mut heap).unwrap();
         let instructions = Compiler::new(
             ModuleId::USER,
-            &mut HashMap::new(),
+            &mut modules,
             &mut heap,
             vec![symbol!("a"), symbol!("b")],
         )
@@ -595,6 +605,54 @@ mod tests {
             instructions,
             vec![
                 Instruction::Lookup(ModuleId::GLOBAL, symbol!("+")),
+                Instruction::Return
+            ]
+        );
+    }
+
+    #[test]
+    fn lookup_defined_in_local_and_global_module_emits_local_lookup() {
+        let mut heap = Heap::default();
+        let mut modules = HashMap::from([
+            (
+                ModuleId::GLOBAL,
+                Module::with_values(ModuleId::GLOBAL, [(symbol!("+"), Val::Int(0))]),
+            ),
+            (
+                ModuleId::USER,
+                Module::with_values(ModuleId::USER, [(symbol!("+"), Val::Int(1))]),
+            ),
+        ]);
+        let ast = Ast::parse_in(ModuleId::USER, "+", &mut heap).unwrap();
+        let instructions = Compiler::for_module(ModuleId::USER, &mut modules, &mut heap)
+            .compile_to_instructions(&ast)
+            .unwrap();
+        assert_eq!(
+            instructions,
+            vec![
+                Instruction::Lookup(ModuleId::USER, symbol!("+")),
+                Instruction::Return
+            ]
+        );
+    }
+
+    #[test]
+    fn lookup_undefined_symbol_emits_local_lookup() {
+        let mut heap = Heap::default();
+        let mut modules = HashMap::from([(ModuleId::GLOBAL, Module::new(ModuleId::GLOBAL))]);
+        let ast = Ast::parse_in(ModuleId::USER, "x", &mut heap).unwrap();
+        let instructions = Compiler::new(
+            ModuleId::USER,
+            &mut modules,
+            &mut heap,
+            vec![symbol!("a"), symbol!("b")],
+        )
+        .compile_to_instructions(&ast)
+        .unwrap();
+        assert_eq!(
+            instructions,
+            vec![
+                Instruction::Lookup(ModuleId::USER, symbol!("x")),
                 Instruction::Return
             ]
         );
@@ -671,7 +729,7 @@ mod tests {
         assert_eq!(
             instructions,
             vec![
-                Instruction::Lookup(ModuleId::GLOBAL, symbol!("+")),
+                Instruction::Lookup(ModuleId::USER, symbol!("+")),
                 Instruction::PushConst(Val::Int(1)),
                 Instruction::PushConst(Val::Int(2)),
                 Instruction::Pop(2),
@@ -722,7 +780,7 @@ mod tests {
                 .compile_to_instructions(&non_tail)
                 .unwrap(),
             vec![
-                Instruction::Lookup(ModuleId::GLOBAL, symbol!("+")),
+                Instruction::Lookup(ModuleId::USER, symbol!("+")),
                 Instruction::PushConst(Val::Int(1)),
                 Instruction::JumpIfFalseOrPop(1),
                 Instruction::PushConst(Val::Int(2)),
@@ -775,7 +833,7 @@ mod tests {
                 .compile_to_instructions(&non_tail)
                 .unwrap(),
             vec![
-                Instruction::Lookup(ModuleId::GLOBAL, symbol!("+")),
+                Instruction::Lookup(ModuleId::USER, symbol!("+")),
                 Instruction::PushConst(Val::Bool(false)),
                 Instruction::JumpIfTrueOrPop(1),
                 Instruction::PushConst(Val::Int(2)),
@@ -835,7 +893,7 @@ mod tests {
         assert_eq!(
             instructions,
             vec![
-                Instruction::Lookup(ModuleId::GLOBAL, symbol!("+")),
+                Instruction::Lookup(ModuleId::USER, symbol!("+")),
                 Instruction::PushConst(Val::Bool(true)),
                 Instruction::JumpIfNot(2),
                 Instruction::PushConst(Val::Int(1)),
@@ -857,7 +915,7 @@ mod tests {
         assert_eq!(
             instructions,
             vec![
-                Instruction::Lookup(ModuleId::GLOBAL, symbol!("+")),
+                Instruction::Lookup(ModuleId::USER, symbol!("+")),
                 Instruction::PushConst(Val::Int(1)),
                 Instruction::PushConst(Val::Int(2)),
                 Instruction::Eval(2),
@@ -885,7 +943,7 @@ mod tests {
             &BytecodeFunctionBuilder {
                 parameters: vec![symbol!("x"), symbol!("y")],
                 instructions: vec![
-                    Instruction::Lookup(ModuleId::GLOBAL, symbol!("+")),
+                    Instruction::Lookup(ModuleId::USER, symbol!("+")),
                     Instruction::LookupLocal(0),
                     Instruction::LookupLocal(1),
                     Instruction::Eval(2),
@@ -932,11 +990,11 @@ mod tests {
         assert_eq!(
             heap.bytecode_functions.get(*inner_handle).unwrap(),
             &BytecodeFunctionBuilder {
-                module,
+                module: module.clone(),
                 parameters: vec![symbol!("y")],
                 instructions: vec![
-                    Instruction::Lookup(ModuleId::GLOBAL, symbol!("+")),
-                    Instruction::Lookup(ModuleId::GLOBAL, symbol!("z")),
+                    Instruction::Lookup(module.clone(), symbol!("+")),
+                    Instruction::Lookup(module, symbol!("z")),
                     Instruction::LookupLocal(0),
                     Instruction::Eval(2),
                     Instruction::Return,
@@ -1012,7 +1070,7 @@ mod tests {
         assert_eq!(
             inner.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleId::GLOBAL, symbol!("+")),
+                Instruction::Lookup(ModuleId::USER, symbol!("+")),
                 Instruction::LookupUpvalue(0),
                 Instruction::LookupUpvalue(1),
                 Instruction::LookupUpvalue(0),
@@ -1372,11 +1430,11 @@ mod tests {
     fn initial_pass_sets_undefined_defines_without_overwriting_existing() {
         let mut heap = Heap::default();
         let existing = heap.symbols.intern("existing");
-        let mut modules = HashMap::new();
         let current = ModuleId::USER;
-        let mut user_mod = Module::new(current.clone());
-        user_mod.insert(existing, Val::Int(99));
-        modules.insert(current.clone(), user_mod);
+        let mut modules = HashMap::from([(
+            current.clone(),
+            Module::with_values(current.clone(), [(existing, Val::Int(99))]),
+        )]);
 
         let expr = Ast::parse_in(
             current.clone(),
@@ -1579,7 +1637,7 @@ mod tests {
                 Instruction::SetLocal(0),
                 Instruction::PushConst(Val::Int(2)),
                 Instruction::SetLocal(1),
-                Instruction::Lookup(ModuleId::GLOBAL, symbol!("+")),
+                Instruction::Lookup(ModuleId::USER, symbol!("+")),
                 Instruction::LookupLocal(0),
                 Instruction::LookupLocal(1),
                 Instruction::Eval(2),
@@ -1595,7 +1653,7 @@ mod tests {
         assert_eq!(
             non_tail_func.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleId::GLOBAL, symbol!("+")),
+                Instruction::Lookup(ModuleId::USER, symbol!("+")),
                 Instruction::PushConst(Val::Int(1)),
                 Instruction::PushConst(Val::Int(2)),
                 Instruction::SetLocal(0),
@@ -1646,10 +1704,10 @@ mod tests {
                 parameters: vec![symbol!("a")],
                 locals_count: 2,
                 instructions: vec![
-                    Instruction::Lookup(ModuleId::GLOBAL, symbol!("+")),
+                    Instruction::Lookup(ModuleId::USER, symbol!("+")),
                     Instruction::PushConst(Val::Int(1)),
                     Instruction::SetLocal(1),
-                    Instruction::Lookup(ModuleId::GLOBAL, symbol!("+")),
+                    Instruction::Lookup(ModuleId::USER, symbol!("+")),
                     Instruction::LookupLocal(0),
                     Instruction::LookupLocal(1),
                     Instruction::Eval(2),

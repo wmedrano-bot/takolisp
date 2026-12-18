@@ -88,6 +88,10 @@ pub struct Module {
 
 impl Module {
     pub fn new(id: ModuleId) -> Self {
+        Self::with_values(id, [])
+    }
+
+    pub fn with_values(id: ModuleId, values: impl IntoIterator<Item = (Symbol, Val)>) -> Self {
         let load_state = match id {
             ModuleId::Internal(_) => LoadState::Loaded,
             ModuleId::File(_) => LoadState::Unloaded,
@@ -95,7 +99,7 @@ impl Module {
         Self {
             id,
             load_state,
-            globals: HashMap::new(),
+            globals: values.into_iter().collect(),
             imports: HashMap::new(),
         }
     }
@@ -163,6 +167,18 @@ mod tests {
         assert_eq!(module.get(&x), Some(Val::Int(42)));
         assert_eq!(module.insert(x, Val::Int(99)), Some(Val::Int(42)));
         assert_eq!(module.get(&x), Some(Val::Int(99)));
+    }
+
+    #[test]
+    fn with_values_populates_initial_globals() {
+        let module = Module::with_values(
+            ModuleId::USER,
+            [(symbol!("x"), Val::Int(1)), (symbol!("y"), Val::Int(2))],
+        );
+        assert_eq!(module.id(), &ModuleId::USER);
+        assert_eq!(module.load_state(), LoadState::Loaded);
+        assert_eq!(module.get(&symbol!("x")), Some(Val::Int(1)));
+        assert_eq!(module.get(&symbol!("y")), Some(Val::Int(2)));
     }
 
     #[test]

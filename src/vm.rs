@@ -1382,6 +1382,27 @@ mod tests {
     }
 
     #[test]
+    fn calling_function_with_undefined_symbol_returns_local_module_not_found() {
+        let mut vm = Vm::new();
+        assert_eq!(vm.eval_str("(define (foo) x)"), Ok(Val::Nil));
+        assert_vm_err!(
+            vm.eval_str("(foo)"),
+            VmErrorKind::SymbolNotFound {
+                module: ModuleId::USER,
+                name: symbol!("x"),
+            }
+        );
+    }
+
+    #[test]
+    fn defining_symbol_after_function_resolves_on_later_call() {
+        let mut vm = Vm::new();
+        assert_eq!(vm.eval_str("(define (foo) x)"), Ok(Val::Nil));
+        assert_eq!(vm.eval_str("(define x 12)"), Ok(Val::Nil));
+        assert_eq!(vm.eval_str("(foo)"), Ok(Val::Int(12)));
+    }
+
+    #[test]
     fn mark_loaded_sets_module_loaded_state() {
         let mut vm = Vm::new();
         let file_mod = ModuleId::file("lib/math.tl");
