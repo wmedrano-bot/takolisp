@@ -361,6 +361,10 @@ pub enum IoError {
         path: std::path::PathBuf,
         kind: std::io::ErrorKind,
     },
+    CreateDir {
+        path: std::path::PathBuf,
+        kind: std::io::ErrorKind,
+    },
     WriteStdout(std::io::ErrorKind),
 }
 
@@ -378,6 +382,9 @@ impl std::fmt::Display for IoError {
             }
             IoError::WriteFile { path, kind } => {
                 write!(f, "could not write {}: {kind}", path.display())
+            }
+            IoError::CreateDir { path, kind } => {
+                write!(f, "could not create directory {}: {kind}", path.display())
             }
             IoError::WriteStdout(kind) => write!(f, "could not write to stdout: {kind}"),
         }
@@ -607,6 +614,18 @@ mod tests {
             })
             .to_string(),
             "could not write out.md: permission denied"
+        );
+    }
+
+    #[test]
+    fn io_create_dir_error_displays_path_and_os_reason() {
+        assert_eq!(
+            VmErrorKind::IoError(IoError::CreateDir {
+                path: std::path::PathBuf::from("docs/modules"),
+                kind: std::io::ErrorKind::PermissionDenied,
+            })
+            .to_string(),
+            "could not create directory docs/modules: permission denied"
         );
     }
 

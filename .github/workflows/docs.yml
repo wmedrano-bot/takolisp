@@ -26,14 +26,11 @@ jobs:
         with:
           toolchain: stable
       - name: Generate docs
-        run: |
-          cargo run -- tools/generate-docs.tl
-          mkdir -p _site
-          cp takolisp-docs.html _site/index.html
+        run: cargo run -- tools/generate-docs.tl
       - name: Upload artifact
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
-          path: _site
+          path: docs
 
   deploy:
     needs: build

@@ -17,8 +17,13 @@ pub static WRITE_FN: NativeFunction = NativeFunction::new(
     write_fn,
     "(write path content)\nWrite the UTF-8 string content to the file at path (creating or truncating it) and return nil.",
 );
+pub static MKDIR_FN: NativeFunction = NativeFunction::new(
+    "mkdir",
+    mkdir_fn,
+    "(mkdir path)\nCreate directory path and any missing parent directories, returning nil.",
+);
 
-pub(crate) const BUILTINS: &[&NativeFunction] = &[&READ_FN, &WRITE_FN];
+pub(crate) const BUILTINS: &[&NativeFunction] = &[&READ_FN, &WRITE_FN, &MKDIR_FN];
 
 pub fn register(heap: &mut Heap) -> Module {
     register_module(ModuleId::FS, BUILTINS, heap)
@@ -42,6 +47,18 @@ fn write_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let content = content_val.try_as_smol_str(&heap.strings)?;
     std::fs::write(path.as_str(), content.as_str()).map_err(|err| {
         VmErrorKind::IoError(IoError::WriteFile {
+            path: PathBuf::from(path.as_str()),
+            kind: err.kind(),
+        })
+    })?;
+    Ok(Val::Nil)
+}
+
+fn mkdir_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
+    let [path_val] = exact_args::<1>(args)?;
+    let path = path_val.try_as_smol_str(&heap.strings)?;
+    std::fs::create_dir_all(path.as_str()).map_err(|err| {
+        VmErrorKind::IoError(IoError::CreateDir {
             path: PathBuf::from(path.as_str()),
             kind: err.kind(),
         })
@@ -251,12 +268,80 @@ mod tests {
     }
 
     #[test]
+    fn mkdir_creates_nested_directories_and_is_idempotent() {
+        let pid = std::process::id();
+        let root = std::env::temp_dir().join(format!("takolisp_fs_mkdir_{pid}"));
+        let nested = root.join("a").join("b");
+        let escaped = escape_path(&nested);
+        let _ = std::fs::remove_dir_all(&root);
+
+        let mut vm = Vm::new();
+        let first_res = vm.eval_str(&format!(r#"(import fs) (fs.mkdir "{escaped}")"#));
+        let second_res = vm.eval_str(&format!(r#"(fs.mkdir "{escaped}")"#));
+        let is_dir = nested.is_dir();
+
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(first_res, Ok(Val::Nil));
+        assert_eq!(second_res, Ok(Val::Nil));
+        assert!(is_dir);
+    }
+
+    #[test]
+    fn mkdir_on_existing_file_returns_io_error() {
+        let pid = std::process::id();
+        let path = std::env::temp_dir().join(format!("takolisp_fs_mkdir_file_{pid}.txt"));
+        std::fs::write(&path, "existing file").unwrap();
+        let escaped = escape_path(&path);
+
+        let mut vm = Vm::new();
+        let res = vm.eval_str(&format!(r#"(import fs) (fs.mkdir "{escaped}")"#));
+
+        let _ = std::fs::remove_file(&path);
+
+        assert!(matches!(
+            res,
+            Err(err) if matches!(
+                err.kind,
+                VmErrorKind::IoError(IoError::CreateDir { path: ref p, .. }) if p == &path
+            )
+        ));
+    }
+
+    #[test]
+    fn mkdir_with_invalid_arg_or_arity_returns_error() {
+        let mut vm = Vm::new();
+        vm.eval_str("(import fs)").unwrap();
+        assert_vm_err!(
+            vm.eval_str("(fs.mkdir 123)"),
+            VmErrorKind::InvalidType {
+                expected: "string",
+                actual: Val::Int(123),
+            }
+        );
+        assert_vm_err!(vm.eval_str("(fs.mkdir)"), VmErrorKind::MissingArgument);
+        assert_vm_err!(
+            vm.eval_str(r#"(fs.mkdir "a" "b")"#),
+            VmErrorKind::TooManyArguments
+        );
+    }
+
+    #[test]
     fn meta_introspection_exposes_fs_bindings_and_docstrings() {
         let mut vm = Vm::new();
         vm.eval_str("(import meta)").unwrap();
 
         let bindings = vm.eval_str("(meta.bindings 'fs)").unwrap();
-        assert_eq!(bindings.formatted(vm.heap()).to_string(), "(read write)");
+        assert_eq!(
+            bindings.formatted(vm.heap()).to_string(),
+            "(mkdir read write)"
+        );
+
+        let mkdir_doc = vm.eval_str("(meta.docstring 'fs 'mkdir)").unwrap();
+        assert_eq!(
+            mkdir_doc.try_as_smol_str(&vm.heap().strings).unwrap(),
+            MKDIR_FN.docstring()
+        );
 
         let read_doc = vm.eval_str("(meta.docstring 'fs 'read)").unwrap();
         assert_eq!(
