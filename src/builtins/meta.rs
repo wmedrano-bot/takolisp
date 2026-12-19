@@ -34,6 +34,7 @@ pub fn register(heap: &mut Heap) -> Module {
 fn val_to_module_id(val: &Val, strings: &Slab<SmolStr>) -> Result<ModuleId, VmErrorKind> {
     match val {
         Val::Symbol(sym) => Ok(ModuleId::Internal(*sym)),
+        Val::EmptyString => Ok(ModuleId::file("")),
         Val::String(handle) => Ok(ModuleId::file(strings.get(*handle)?.as_str())),
         _ => Err(VmErrorKind::InvalidType {
             expected: "symbol or string",
@@ -81,7 +82,7 @@ fn docstring_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
         }
         _ => return Err(VmErrorKind::TooManyArguments),
     };
-    Ok(Val::String(heap.strings.insert(SmolStr::new_static(doc))?))
+    Ok(Val::string(&mut heap.strings, SmolStr::new_static(doc))?)
 }
 
 fn modules_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
@@ -104,8 +105,10 @@ fn modules_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let mut vals = Vec::with_capacity(internal.len() + files.len());
     vals.extend(internal.into_iter().map(Val::Symbol));
     for path in files {
-        let handle = heap.strings.insert(SmolStr::new(path.to_string_lossy()))?;
-        vals.push(Val::String(handle));
+        vals.push(Val::string(
+            &mut heap.strings,
+            path.to_string_lossy().as_ref(),
+        )?);
     }
     Ok(Val::list(&mut heap.pairs, vals)?)
 }

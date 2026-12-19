@@ -324,6 +324,10 @@ fn greater_than_or_equal_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErr
 fn vals_equal_atom(heap: &Heap, lhs: &Val, rhs: &Val) -> Result<bool, VmErrorKind> {
     match (lhs, rhs) {
         (Val::Int(a), Val::Float(b)) | (Val::Float(b), Val::Int(a)) => Ok((*a as f64) == *b),
+        (Val::EmptyString, Val::EmptyString) => Ok(true),
+        (Val::EmptyString, Val::String(h)) | (Val::String(h), Val::EmptyString) => {
+            Ok(heap.strings.get(*h)?.is_empty())
+        }
         (Val::String(a), Val::String(b)) => {
             let lhs = heap.strings.get(*a)?;
             if a == b {
@@ -452,6 +456,7 @@ fn eq_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
         (Val::Int(a), Val::Int(b)) => a == b,
         (Val::Float(a), Val::Float(b)) => a == b,
         (Val::Symbol(a), Val::Symbol(b)) => a == b,
+        (Val::EmptyString, Val::EmptyString) => true,
         (Val::String(a), Val::String(b)) => a == b,
         (Val::Pair(a), Val::Pair(b)) => a == b,
         (Val::Vec(a), Val::Vec(b)) => a == b,
@@ -908,6 +913,35 @@ mod tests {
         assert_vm_err!(
             vm.eval_str("(not #true #false)"),
             VmErrorKind::TooManyArguments
+        );
+    }
+
+    #[test]
+    fn empty_string_equality_matches_sentinel_and_heap_empty_string() {
+        let mut vm = Vm::new();
+        vm.eval_str("(import str)").unwrap();
+
+        assert_eq!(vm.eval_str(r#"(= "" (str))"#), Ok(Val::Bool(true)));
+        assert_eq!(vm.eval_str(r#"(eq? "" (str))"#), Ok(Val::Bool(true)));
+        assert_eq!(
+            vm.eval_str(r#"(eq? (str.trim "   ") (str.slice "abc" 1 1))"#),
+            Ok(Val::Bool(true))
+        );
+
+        let heap_empty = Val::String(vm.heap_mut().strings.insert(SmolStr::default()).unwrap());
+        assert_eq!(
+            vm.eval(
+                Val::NativeFunction(&EQUAL_FN),
+                [Val::EmptyString, heap_empty]
+            ),
+            Ok(Val::Bool(true))
+        );
+        assert_eq!(
+            vm.eval(
+                Val::NativeFunction(&EQUAL_FN),
+                [heap_empty, Val::EmptyString]
+            ),
+            Ok(Val::Bool(true))
         );
     }
 }

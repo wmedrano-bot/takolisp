@@ -109,6 +109,7 @@ fn len_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
             len
         }
         Val::Vec(handle) => heap.vecs.get(*handle)?.len(),
+        Val::EmptyString => 0,
         Val::String(handle) => heap.strings.get(*handle)?.len(),
         _ => {
             return Err(VmErrorKind::InvalidType {
@@ -130,6 +131,7 @@ fn empty_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
             false
         }
         Val::Vec(handle) => heap.vecs.get(*handle)?.is_empty(),
+        Val::EmptyString => true,
         Val::String(handle) => heap.strings.get(*handle)?.is_empty(),
         _ => {
             return Err(VmErrorKind::InvalidType {
@@ -242,6 +244,7 @@ fn nth_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
             let idx = checked_index(index, items.len())?;
             Ok(items[idx])
         }
+        Val::EmptyString => Err(VmErrorKind::IndexOutOfBounds { index, len: 0 }),
         Val::String(handle) => {
             let s = heap.strings.get(*handle)?;
             let idx = checked_index(index, s.len())?;

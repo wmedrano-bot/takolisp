@@ -107,6 +107,7 @@ pub(crate) fn exact_args<const N: usize>(args: &[Val]) -> Result<&[Val; N], VmEr
 #[inline]
 pub(crate) fn write_val_unquoted(out: &mut impl std::fmt::Write, heap: &Heap, value: &Val) {
     match value {
+        Val::EmptyString => {}
         Val::String(handle) => match heap.strings.get(*handle) {
             Ok(s) => {
                 let _ = out.write_str(s);

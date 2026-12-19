@@ -1,5 +1,3 @@
-use smol_str::SmolStr;
-
 use crate::{
     Heap, SlabOverflow,
     tokenizer::{Span, Token, TokenKind, Tokenizer},
@@ -100,7 +98,7 @@ impl<'a> Atom<'a> {
             Atom::Bool(b) => Val::Bool(b),
             Atom::Int(i) => Val::Int(i),
             Atom::Float(f) => Val::Float(f),
-            Atom::String(s) => Val::String(heap.strings.insert(SmolStr::from(s))?),
+            Atom::String(s) => Val::string(&mut heap.strings, s)?,
         })
     }
 }
@@ -317,10 +315,10 @@ mod tests {
 
     fn read_string(source: &str) -> String {
         let mut heap = Heap::default();
-        let Val::String(handle) = read_one_with(source, &mut heap).unwrap().unwrap() else {
-            panic!("expected string for {source}");
-        };
-        heap.strings.get(handle).unwrap().to_string()
+        let val = read_one_with(source, &mut heap).unwrap().unwrap();
+        val.try_as_smol_str(&heap.strings)
+            .unwrap_or_else(|_| panic!("expected string for {source}"))
+            .to_string()
     }
 
     #[test]

@@ -107,7 +107,7 @@ fn slice_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     }
 
     let slice = SmolStr::new(&s[start_idx..end_idx]);
-    Ok(Val::String(heap.strings.insert(slice)?))
+    Ok(Val::string(&mut heap.strings, slice)?)
 }
 
 fn split_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
@@ -129,15 +129,15 @@ fn split_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
         }
         (Some(ch), None) => {
             for part in s.rsplit(ch) {
-                let handle = heap.strings.insert(SmolStr::new(part))?;
-                list = Val::pair(&mut heap.pairs, Val::String(handle), list)?;
+                let part_val = Val::string(&mut heap.strings, part)?;
+                list = Val::pair(&mut heap.pairs, part_val, list)?;
             }
         }
         (Some(_), Some(_)) => {
             let raw_parts: Vec<&str> = s.split(sep.as_str()).collect();
             for part in raw_parts.into_iter().rev() {
-                let handle = heap.strings.insert(SmolStr::new(part))?;
-                list = Val::pair(&mut heap.pairs, Val::String(handle), list)?;
+                let part_val = Val::string(&mut heap.strings, part)?;
+                list = Val::pair(&mut heap.pairs, part_val, list)?;
             }
         }
     }
@@ -180,7 +180,7 @@ fn join_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
             });
         }
     }
-    Ok(Val::String(heap.strings.insert(SmolStr::from(out))?))
+    Ok(Val::string(&mut heap.strings, out)?)
 }
 
 fn replace_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
@@ -188,8 +188,8 @@ fn replace_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let s = s_val.try_as_smol_str(&heap.strings)?;
     let from = from_val.try_as_smol_str(&heap.strings)?;
     let to = to_val.try_as_smol_str(&heap.strings)?;
-    let replaced = SmolStr::from(s.replace(from.as_str(), to.as_str()));
-    Ok(Val::String(heap.strings.insert(replaced)?))
+    let replaced = s.replace(from.as_str(), to.as_str());
+    Ok(Val::string(&mut heap.strings, replaced)?)
 }
 
 fn contains_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
@@ -203,7 +203,7 @@ fn trim_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [s_val] = exact_args::<1>(args)?;
     let s = s_val.try_as_smol_str(&heap.strings)?;
     let trimmed = SmolStr::new(s.trim());
-    Ok(Val::String(heap.strings.insert(trimmed)?))
+    Ok(Val::string(&mut heap.strings, trimmed)?)
 }
 
 #[cfg(test)]
@@ -212,10 +212,10 @@ mod tests {
     use crate::{Vm, error::assert_vm_err};
 
     fn eval_string(vm: &mut Vm, source: &str) -> String {
-        let Val::String(handle) = vm.eval_str(source).unwrap() else {
-            panic!("expected string for {source}");
-        };
-        vm.heap().strings.get(handle).unwrap().to_string()
+        let val = vm.eval_str(source).unwrap();
+        val.try_as_smol_str(&vm.heap().strings)
+            .unwrap_or_else(|_| panic!("expected string for {source}"))
+            .to_string()
     }
 
     #[test]
@@ -553,5 +553,47 @@ mod tests {
                 func.docstring()
             );
         }
+    }
+
+    #[test]
+    fn string_operations_producing_empty_string_return_sentinel_without_allocating() {
+        let mut vm = Vm::new();
+        vm.eval_str("(import str)").unwrap();
+
+        let hello = Val::string(&mut vm.heap_mut().strings, "hello").unwrap();
+        let spaces = Val::string(&mut vm.heap_mut().strings, "   ").unwrap();
+        let comma = Val::string(&mut vm.heap_mut().strings, ",").unwrap();
+        let a = Val::string(&mut vm.heap_mut().strings, "a").unwrap();
+        let slots_before = vm.heap().strings.slots_count();
+
+        assert_eq!(
+            vm.eval(
+                Val::NativeFunction(&SLICE_FN),
+                [hello, Val::Int(2), Val::Int(2)]
+            ),
+            Ok(Val::EmptyString)
+        );
+        assert_eq!(
+            vm.eval(Val::NativeFunction(&TRIM_FN), [spaces]),
+            Ok(Val::EmptyString)
+        );
+        assert_eq!(
+            vm.eval(Val::NativeFunction(&JOIN_FN), [Val::Nil, comma]),
+            Ok(Val::EmptyString)
+        );
+        assert_eq!(
+            vm.eval(Val::NativeFunction(&REPLACE_FN), [a, a, Val::EmptyString]),
+            Ok(Val::EmptyString)
+        );
+        let split_res = vm
+            .eval(Val::NativeFunction(&SPLIT_FN), [comma, comma])
+            .unwrap();
+        let first = split_res.try_as_pair(&vm.heap().pairs).unwrap();
+        let second = first.cdr.try_as_pair(&vm.heap().pairs).unwrap();
+        assert_eq!(first.car, Val::EmptyString);
+        assert_eq!(second.car, Val::EmptyString);
+        assert_eq!(second.cdr, Val::Nil);
+
+        assert_eq!(vm.heap().strings.slots_count(), slots_before);
     }
 }

@@ -1,7 +1,5 @@
 use std::path::PathBuf;
 
-use smol_str::SmolStr;
-
 use crate::{
     Heap, Module, ModuleId,
     builtins::{exact_args, register_module},
@@ -35,7 +33,7 @@ fn read_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
             kind: err.kind(),
         })
     })?;
-    Ok(Val::String(heap.strings.insert(SmolStr::from(contents))?))
+    Ok(Val::string(&mut heap.strings, contents)?)
 }
 
 fn write_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {

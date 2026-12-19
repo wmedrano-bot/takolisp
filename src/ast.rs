@@ -450,10 +450,9 @@ impl AstKind {
                 let alias = parse_explicit_alias(alias_expr)?.unwrap_or(*name);
                 (ModuleId::internal(*name), alias)
             }
-            SExprKind::Const(Val::String(path_handle)) => {
-                let path = heap
-                    .strings
-                    .get(*path_handle)
+            SExprKind::Const(val @ (Val::EmptyString | Val::String(_))) => {
+                let path = val
+                    .try_as_smol_str(&heap.strings)
                     .map_err(|_| AstBuilderError {
                         kind: AstBuilderErrorKind::InvalidHandle,
                         span: target_expr.span,

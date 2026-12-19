@@ -107,7 +107,7 @@ fn is_number_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
 
 fn is_string_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [val] = exact_args::<1>(args)?;
-    Ok(Val::Bool(matches!(val, Val::String(_))))
+    Ok(Val::Bool(matches!(val, Val::EmptyString | Val::String(_))))
 }
 
 fn is_symbol_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
@@ -146,7 +146,7 @@ fn type_of_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
         Val::Bool(_) => Symbol::BOOL,
         Val::Int(_) => Symbol::INT,
         Val::Float(_) => Symbol::FLOAT,
-        Val::String(_) => Symbol::STRING,
+        Val::EmptyString | Val::String(_) => Symbol::STRING,
         Val::Symbol(_) => Symbol::SYMBOL,
         Val::Pair(_) => Symbol::PAIR,
         Val::Vec(_) => Symbol::VEC,
@@ -156,11 +156,14 @@ fn type_of_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
 }
 
 fn str_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
+    if args.is_empty() {
+        return Ok(Val::EmptyString);
+    }
     let mut out = SmolStrBuilder::new();
     for arg in args {
         write_val_unquoted(&mut out, heap, arg);
     }
-    Ok(Val::String(heap.strings.insert(out.finish())?))
+    Ok(Val::string(&mut heap.strings, out.finish())?)
 }
 
 fn int_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
@@ -180,6 +183,10 @@ fn int_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
             }
             Ok(Val::Int(truncated as i64))
         }
+        Val::EmptyString => Err(VmErrorKind::InvalidValue {
+            expected: "integer string",
+            actual: *val,
+        }),
         Val::String(handle) => {
             let s = heap.strings.get(*handle)?;
             s.trim()
@@ -202,6 +209,10 @@ fn float_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     match val {
         Val::Float(x) => Ok(Val::Float(*x)),
         Val::Int(n) => Ok(Val::Float(*n as f64)),
+        Val::EmptyString => Err(VmErrorKind::InvalidValue {
+            expected: "float string",
+            actual: *val,
+        }),
         Val::String(handle) => {
             let s = heap.strings.get(*handle)?;
             s.trim()
@@ -373,10 +384,13 @@ mod tests {
     #[test]
     fn str_concatenates_formatted_values() {
         let mut vm = Vm::new();
-        let Val::String(empty) = vm.eval_str("(str)").unwrap() else {
-            panic!("expected string");
-        };
-        assert_eq!(vm.heap().strings.get(empty).map(SmolStr::as_str), Ok(""));
+        let empty = vm.eval_str("(str)").unwrap();
+        assert_eq!(
+            empty
+                .try_as_smol_str(&vm.heap().strings)
+                .map(SmolStr::as_str),
+            Ok("")
+        );
         let Val::String(formatted) = vm
             .eval_str(r#"(str "x = " 42 ", ok=" #true ", xs=" (list 1 2) ", vs=" (vec 3 4))"#)
             .unwrap()
@@ -469,6 +483,31 @@ mod tests {
                 expected: "float string",
                 actual: Val::String(h),
             } if vm.heap().strings.get(h).map(SmolStr::as_str) == Ok("nope")
+        );
+    }
+
+    #[test]
+    fn empty_string_sentinel_satisfies_string_predicates_and_conversion_errors() {
+        let mut vm = Vm::new();
+        assert_eq!(vm.eval_str("(str)"), Ok(Val::EmptyString));
+        assert_eq!(vm.eval_str(r#"(string? "")"#), Ok(Val::Bool(true)));
+        assert_eq!(
+            vm.eval_str(r#"(= (type-of "") 'string)"#),
+            Ok(Val::Bool(true))
+        );
+        assert_vm_err!(
+            vm.eval_str(r#"(int "")"#),
+            VmErrorKind::InvalidValue {
+                expected: "integer string",
+                actual: Val::EmptyString,
+            }
+        );
+        assert_vm_err!(
+            vm.eval_str(r#"(float "")"#),
+            VmErrorKind::InvalidValue {
+                expected: "float string",
+                actual: Val::EmptyString,
+            }
         );
     }
 }

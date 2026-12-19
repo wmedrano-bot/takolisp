@@ -10,6 +10,8 @@ pub use symbol::{Symbol, SymbolTable};
 
 use crate::{Handle, Heap, Slab, SlabOverflow, error::VmErrorKind, val::function::ClosureFunction};
 
+static EMPTY_SMOL_STR: SmolStr = SmolStr::new_static("");
+
 /// Contains a value from the Vm.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub enum Val {
@@ -19,6 +21,7 @@ pub enum Val {
     Bool(bool),
     Int(i64),
     Float(f64),
+    EmptyString,
     String(Handle<SmolStr>),
     Symbol(Symbol),
     Pair(Handle<Pair>),
@@ -42,6 +45,18 @@ impl Pair {
 }
 
 impl Val {
+    pub fn string(
+        strings: &mut Slab<SmolStr>,
+        s: impl Into<SmolStr>,
+    ) -> Result<Self, SlabOverflow> {
+        let s = s.into();
+        if s.is_empty() {
+            Ok(Val::EmptyString)
+        } else {
+            Ok(Val::String(strings.insert(s)?))
+        }
+    }
+
     pub fn pair(pairs: &mut Slab<Pair>, car: Val, cdr: Val) -> Result<Self, SlabOverflow> {
         Ok(Val::Pair(pairs.insert(Pair::new(car, cdr))?))
     }
@@ -81,6 +96,7 @@ impl Val {
         strings: &'a Slab<SmolStr>,
     ) -> Result<&'a SmolStr, VmErrorKind> {
         match self {
+            Val::EmptyString => Ok(&EMPTY_SMOL_STR),
             Val::String(handle) => Ok(strings.get(*handle)?),
             _ => {
                 std::hint::cold_path();
@@ -198,6 +214,7 @@ impl Val {
             Val::Bool(false) => f.write_str("#false"),
             Val::Int(n) => write!(f, "{n}"),
             Val::Float(n) => write!(f, "{n}"),
+            Val::EmptyString => f.write_str("\"\""),
             Val::String(handle) => match heap.and_then(|heap| heap.strings.get(*handle).ok()) {
                 Some(s) => write!(f, "{s:?}"),
                 None => write!(f, "#<string#{}>", handle.index()),
@@ -324,6 +341,7 @@ impl Val {
             Val::Bool(b) => f.debug_tuple("Bool").field(b).finish(),
             Val::Int(n) => f.debug_tuple("Int").field(n).finish(),
             Val::Float(n) => f.debug_tuple("Float").field(n).finish(),
+            Val::EmptyString => f.write_str("EmptyString"),
             Val::String(handle) => match heap.strings.get(*handle) {
                 Ok(s) => f.debug_tuple("String").field(s).finish(),
                 Err(_) => f.debug_tuple("String").field(handle).finish(),
@@ -861,5 +879,32 @@ mod tests {
             unreachable!();
         };
         assert_eq!(fa, fb);
+    }
+
+    #[test]
+    fn empty_string_sentinel_does_not_allocate_in_slab() {
+        let mut heap = Heap::default();
+        let empty = Val::string(&mut heap.strings, "").unwrap();
+        assert_eq!(empty, Val::EmptyString);
+        assert_eq!(heap.strings.slots_count(), 0);
+        assert_eq!(
+            empty.try_as_smol_str(&heap.strings).map(SmolStr::as_str),
+            Ok("")
+        );
+
+        let non_empty = Val::string(&mut heap.strings, "hello").unwrap();
+        assert!(matches!(non_empty, Val::String(_)));
+        assert_eq!(heap.strings.slots_count(), 1);
+    }
+
+    #[test]
+    fn empty_string_sentinel_is_truthy_and_formats_as_empty_quotes() {
+        let heap = Heap::default();
+        assert!(!Val::EmptyString.is_falsey());
+        assert_eq!(Val::EmptyString.formatted(&heap).to_string(), r#""""#);
+        assert_eq!(
+            format!("{:?}", Val::EmptyString.formatted(&heap)),
+            "EmptyString"
+        );
     }
 }
