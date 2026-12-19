@@ -200,6 +200,7 @@ pub enum VmErrorKind {
         path: std::path::PathBuf,
         error: Box<VmErrorKind>,
     },
+    InvalidBytecode,
     NotImplemented(&'static str),
 }
 
@@ -286,6 +287,9 @@ impl VmErrorKind {
             VmErrorKind::ModuleLoadError { path, error } => {
                 write!(f, "failed to load {}: ", path.display())?;
                 error.fmt_with(f, vm)
+            }
+            VmErrorKind::InvalidBytecode => {
+                write!(f, "invalid bytecode")
             }
             VmErrorKind::NotImplemented(what) => write!(f, "not implemented: {what}"),
         }

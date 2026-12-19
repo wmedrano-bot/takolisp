@@ -89,7 +89,10 @@
           "Evaluate expressions left to right, short-circuiting and returning the first truthy value, or #false if all evaluate to #false (or if none are given).")
     (list "quote"
           "(quote datum) / 'datum"
-          "Return datum unevaluated as a literal value (symbol, list, or constant).")))
+          "Return datum unevaluated as a literal value (symbol, list, or constant).")
+    (list "while"
+          "(while pred body ...)"
+          "Repeatedly evaluate pred; while truthy (anything other than #false), evaluate body expressions in sequence. Always returns nil.")))
 
 ;; --- Module discovery & metadata ---------------------------------------------
 

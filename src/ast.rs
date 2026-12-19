@@ -40,6 +40,10 @@ pub enum AstKind {
         then_branch: Box<Ast>,
         else_branch: Option<Box<Ast>>,
     },
+    While {
+        pred: Box<Ast>,
+        body: Vec<Ast>,
+    },
     Lambda {
         name: Option<Symbol>,
         parameters: Vec<Symbol>,
@@ -164,6 +168,9 @@ impl AstKind {
                         s if s == Symbol::QUOTE => {
                             return Self::parse_quote(rest, span, heap);
                         }
+                        s if s == Symbol::WHILE => {
+                            return Self::parse_while(rest, span, module, heap);
+                        }
                         _ => {}
                     }
                 }
@@ -262,6 +269,33 @@ impl AstKind {
                 },
                 span,
             }),
+        }
+    }
+
+    fn parse_while(
+        args: &[SExpr],
+        span: Span,
+        module: &ModuleId,
+        heap: &mut Heap,
+    ) -> Result<AstKind, AstBuilderError> {
+        match args {
+            [pred, body @ ..] => Ok(AstKind::While {
+                pred: Box::new(Ast::from_sexpr(pred, module, heap)?),
+                body: body
+                    .iter()
+                    .map(|expr| Ast::from_sexpr(expr, module, heap))
+                    .collect::<Result<Vec<_>, _>>()?,
+            }),
+            [] => {
+                std::hint::cold_path();
+                Err(AstBuilderError {
+                    kind: AstBuilderErrorKind::InvalidArgCount {
+                        expected: "1 or more",
+                        actual: args.len(),
+                    },
+                    span,
+                })
+            }
         }
     }
 
@@ -963,6 +997,67 @@ mod tests {
                 "{source}"
             );
         }
+    }
+
+    #[test]
+    fn while_without_pred_is_error() {
+        assert_eq!(
+            Ast::parse_in(ModuleId::USER, "(while)", &mut Heap::default()),
+            Err(AstBuilderError {
+                kind: AstBuilderErrorKind::InvalidArgCount {
+                    expected: "1 or more",
+                    actual: 0,
+                },
+                span: (0..7).into(),
+            }),
+        );
+    }
+
+    #[test]
+    fn while_without_body_is_parsed() {
+        assert_eq!(
+            Ast::parse_in(ModuleId::USER, "(while #true)", &mut Heap::default()),
+            Ok(Ast {
+                span: (0..13).into(),
+                kind: AstKind::While {
+                    pred: Box::new(Ast {
+                        span: (7..12).into(),
+                        kind: AstKind::Const(Val::Bool(true))
+                    }),
+                    body: vec![],
+                },
+            }),
+        );
+    }
+
+    #[test]
+    fn while_with_body_is_parsed() {
+        assert_eq!(
+            Ast::parse_in(ModuleId::USER, "(while #true 1 2 3)", &mut Heap::default()),
+            Ok(Ast {
+                span: (0..19).into(),
+                kind: AstKind::While {
+                    pred: Box::new(Ast {
+                        span: (7..12).into(),
+                        kind: AstKind::Const(Val::Bool(true))
+                    }),
+                    body: vec![
+                        Ast {
+                            span: (13..14).into(),
+                            kind: AstKind::Const(Val::Int(1))
+                        },
+                        Ast {
+                            span: (15..16).into(),
+                            kind: AstKind::Const(Val::Int(2))
+                        },
+                        Ast {
+                            span: (17..18).into(),
+                            kind: AstKind::Const(Val::Int(3))
+                        },
+                    ],
+                },
+            }),
+        );
     }
 
     #[test]

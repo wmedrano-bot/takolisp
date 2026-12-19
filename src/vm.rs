@@ -307,7 +307,15 @@ impl Vm {
                     let new_len = self.stack.len().saturating_sub(*n);
                     self.stack.truncate(new_len);
                 }
-                Instruction::Jump(n) => call_frame.instruction_idx += *n,
+                Instruction::Jump(n) => {
+                    call_frame.instruction_idx = call_frame
+                        .instruction_idx
+                        .checked_add_signed(*n)
+                        .ok_or_else(|| {
+                            std::hint::cold_path();
+                            VmErrorKind::InvalidBytecode
+                        })?;
+                }
                 Instruction::JumpIfNot(n) => {
                     let val = self.stack.pop().ok_or_else(|| {
                         std::hint::cold_path();
@@ -660,10 +668,62 @@ mod tests {
     }
 
     #[test]
+    fn while_loops_until_condition_is_met() {
+        let mut vm = Vm::new();
+        vm.eval_str(
+            "
+            (import vec)
+            (define x (vec))
+            ",
+        )
+        .unwrap();
+        assert_eq!(
+            vm.eval_str(
+                "
+                (while (< (len x) 10)
+                  1
+                  2
+                  (vec.push! x (len x))
+                  3)
+                ",
+            ),
+            Ok(Val::Nil)
+        );
+        assert_eq!(vm.eval_str("(len x)"), Ok(Val::Int(10)));
+    }
+
+    #[test]
+    fn while_loops_with_empty_body_only_evaluates_pred() {
+        let mut vm = Vm::new();
+        vm.eval_str(
+            "
+            (import vec)
+            (define x (vec))
+            (define (push!)
+              (if (< (len x) 10)
+                  (begin
+                    (vec.push! x 0)
+                    #true)
+                  #false))
+            ",
+        )
+        .unwrap();
+        assert_eq!(vm.eval_str("(while (push!))"), Ok(Val::Nil));
+        assert_eq!(vm.eval_str("(len x)"), Ok(Val::Int(10)));
+    }
+
+    #[test]
     fn multi_expression_lambda_returns_last_expression_with_bound_arg() {
         let mut vm = Vm::new();
         assert_eq!(
-            vm.eval_str("((lambda (a) (+ 1 2 a) (+ 1 2 3 4 a)) 10)"),
+            vm.eval_str(
+                "
+                ((lambda (a)
+                  (+ 1 2 a)
+                  (+ 1 2 3 4 a))
+                10)
+                "
+            ),
             Ok(Val::Int(20))
         );
     }

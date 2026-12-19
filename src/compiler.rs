@@ -257,6 +257,12 @@ impl<'a> Compiler<'a> {
                     self.prepare_module(else_branch, false)?;
                 }
             }
+            AstKind::While { pred, body } => {
+                self.prepare_module(pred, false)?;
+                for expr in body {
+                    self.prepare_module(expr, false)?;
+                }
+            }
             AstKind::Lambda { body, .. } => {
                 for expr in body {
                     self.prepare_module(expr, false)?;
@@ -325,6 +331,7 @@ impl<'a> Compiler<'a> {
                 self.compile_if(pred, then_branch, else_branch.as_deref(), tail_call)?;
                 return Ok(());
             }
+            AstKind::While { pred, body } => self.compile_while(pred, body)?,
             AstKind::Const(val) => self.compile_const(*val),
             AstKind::Eval { func, args } => self.compile_eval(func, args.as_slice())?,
             AstKind::Define { name, value } => {
@@ -519,9 +526,28 @@ impl<'a> Compiler<'a> {
         self.current_scope_mut().instructions[then_jump_idx] =
             Instruction::JumpIfNot(else_start - then_jump_idx - 1);
         if !tail_call {
-            self.current_scope_mut().instructions[end_jump_idx] =
-                Instruction::Jump(end - end_jump_idx - 1);
+            let jump = end as isize - end_jump_idx as isize - 1;
+            self.current_scope_mut().instructions[end_jump_idx] = Instruction::Jump(jump);
         }
+        Ok(())
+    }
+
+    fn compile_while(&mut self, pred: &Ast, body: &[Ast]) -> Result<(), CompilerError> {
+        let start_idx = self.current_scope().instructions.len();
+        self.compile_one(pred, false)?;
+        let jump_idx = self.push(Instruction::JumpIfNot(0));
+        for expr in body {
+            self.compile_one(expr, false)?;
+        }
+        if !body.is_empty() {
+            self.push(Instruction::Pop(body.len()));
+        }
+        let loop_back_idx = self.current_scope().instructions.len();
+        let end_idx = loop_back_idx + 1;
+        self.push(Instruction::Jump(start_idx as isize - end_idx as isize));
+        self.current_scope_mut().instructions[jump_idx] =
+            Instruction::JumpIfNot(loop_back_idx - jump_idx);
+        self.push(Instruction::PushConst(Val::Nil));
         Ok(())
     }
 
@@ -913,6 +939,56 @@ mod tests {
                 Instruction::Eval(1),
                 Instruction::Return,
             ]
+        );
+    }
+
+    #[test]
+    fn while_with_no_body_has_jumps() {
+        let mut heap = Heap::default();
+        let expr = Ast::parse_in(ModuleId::USER, "(+ (while #true))", &mut heap).unwrap();
+        let instructions = Compiler::for_module(ModuleId::USER, &mut heap)
+            .compile(&expr)
+            .unwrap()
+            .instructions()
+            .to_vec();
+        assert_eq!(
+            instructions,
+            vec![
+                Instruction::Lookup(ModuleId::USER, symbol!("+")),
+                Instruction::PushConst(Val::Bool(true)),
+                Instruction::JumpIfNot(1),
+                Instruction::Jump(-3),
+                Instruction::PushConst(Val::Nil),
+                Instruction::Eval(1),
+                Instruction::Return,
+            ],
+        );
+    }
+
+    #[test]
+    fn while_with_body_has_jumps() {
+        let mut heap = Heap::default();
+        let expr = Ast::parse_in(ModuleId::USER, "(+ (while #true 1 2 3))", &mut heap).unwrap();
+        let instructions = Compiler::for_module(ModuleId::USER, &mut heap)
+            .compile(&expr)
+            .unwrap()
+            .instructions()
+            .to_vec();
+        assert_eq!(
+            instructions,
+            vec![
+                Instruction::Lookup(ModuleId::USER, symbol!("+")),
+                Instruction::PushConst(Val::Bool(true)),
+                Instruction::JumpIfNot(5),
+                Instruction::PushConst(Val::Int(1)),
+                Instruction::PushConst(Val::Int(2)),
+                Instruction::PushConst(Val::Int(3)),
+                Instruction::Pop(3),
+                Instruction::Jump(-7),
+                Instruction::PushConst(Val::Nil),
+                Instruction::Eval(1),
+                Instruction::Return,
+            ],
         );
     }
 

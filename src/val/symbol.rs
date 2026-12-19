@@ -71,16 +71,17 @@ macro_rules! symbol {
 
 impl Symbol {
     // Special form keywords
-    pub const DEFINE: Symbol = symbol!("define");
-    pub const IF: Symbol = symbol!("if");
-    pub const LAMBDA: Symbol = symbol!("lambda");
-    pub const LET: Symbol = symbol!("let");
-    pub const IMPORT: Symbol = symbol!("import");
+    pub const AND: Symbol = symbol!("and");
     pub const AS: Symbol = symbol!("as");
     pub const BEGIN: Symbol = symbol!("begin");
-    pub const AND: Symbol = symbol!("and");
+    pub const DEFINE: Symbol = symbol!("define");
+    pub const IF: Symbol = symbol!("if");
+    pub const IMPORT: Symbol = symbol!("import");
+    pub const LAMBDA: Symbol = symbol!("lambda");
+    pub const LET: Symbol = symbol!("let");
     pub const OR: Symbol = symbol!("or");
     pub const QUOTE: Symbol = symbol!("quote");
+    pub const WHILE: Symbol = symbol!("while");
 
     // Type names returned by `type-of`
     pub const NIL: Symbol = symbol!("nil");

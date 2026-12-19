@@ -197,7 +197,7 @@ pub enum Instruction {
     LookupUpvalue(usize),
     Eval(usize),
     Pop(usize),
-    Jump(usize),
+    Jump(isize),
     JumpIfNot(usize),
     JumpIfFalseOrPop(usize),
     JumpIfTrueOrPop(usize),
