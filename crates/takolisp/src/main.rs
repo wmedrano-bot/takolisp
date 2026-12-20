@@ -6,7 +6,7 @@ use std::{
 
 use clap::Parser;
 use rustyline::{DefaultEditor, error::ReadlineError};
-use takolisp::Vm;
+use takolisp_vm::Vm;
 
 const PROMPT: &str = "λ ";
 

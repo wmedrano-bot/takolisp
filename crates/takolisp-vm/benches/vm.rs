@@ -1,7 +1,7 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use takolisp::{Vm, val::Val};
+use takolisp_vm::{Vm, val::Val};
 
 /// Stress tests heavy bytecode call/return overhead, branching (`if`), local
 /// lookups, arithmetic (`+`, `-`, `<`), and frequent shallow stack churn

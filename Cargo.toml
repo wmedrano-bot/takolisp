@@ -1,17 +1,10 @@
-[package]
-name = "takolisp"
+[workspace]
+resolver = "3"
+members = [
+    "crates/takolisp",
+    "crates/takolisp-vm",
+]
+
+[workspace.package]
 version = "0.0.1"
 edition = "2024"
-
-[dependencies]
-annotate-snippets = "0.12.18"
-clap = { version = "4.6.10", features = ["derive"] }
-rustyline = "19.0.0"
-smol_str = "0.3.7"
-
-[dev-dependencies]
-criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
-
-[[bench]]
-name = "vm"
-harness = false

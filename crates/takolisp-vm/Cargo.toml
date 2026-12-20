@@ -1,0 +1,15 @@
+[package]
+name = "takolisp-vm"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+annotate-snippets = "0.12.18"
+smol_str = "0.3.7"
+
+[dev-dependencies]
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "vm"
+harness = false

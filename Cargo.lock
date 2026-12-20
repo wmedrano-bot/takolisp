@@ -588,10 +588,17 @@ dependencies = [
 name = "takolisp"
 version = "0.0.1"
 dependencies = [
- "annotate-snippets",
  "clap",
- "criterion",
  "rustyline",
+ "takolisp-vm",
+]
+
+[[package]]
+name = "takolisp-vm"
+version = "0.0.1"
+dependencies = [
+ "annotate-snippets",
+ "criterion",
  "smol_str",
 ]
 
