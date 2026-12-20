@@ -219,7 +219,7 @@ impl Val {
                 Some(s) => write!(f, "{s:?}"),
                 None => write!(f, "#<string#{}>", handle.index()),
             },
-            Val::Symbol(sym) => fmt_symbol(f, sym, symbols),
+            Val::Symbol(sym) => fmt_symbol(f, *sym, symbols),
             Val::Pair(handle) => {
                 let Some(pairs) = heap.map(|heap| &heap.pairs) else {
                     return write!(f, "#<pair#{}>", handle.index());
@@ -407,12 +407,12 @@ impl Val {
 
 fn fmt_symbol(
     f: &mut std::fmt::Formatter<'_>,
-    sym: &Symbol,
+    sym: Symbol,
     symbols: Option<&SymbolTable>,
 ) -> std::fmt::Result {
-    match symbols.and_then(|table| table.resolve(sym)) {
+    match symbols.and_then(|table| table.resolve(&sym)) {
         Some(s) => f.write_str(s),
-        None => std::fmt::Display::fmt(sym, f),
+        None => std::fmt::Display::fmt(&sym, f),
     }
 }
 

@@ -72,7 +72,7 @@ fn docstring_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
                 .filter(|module| module.is_loaded())
                 .ok_or_else(|| VmErrorKind::ModuleNotFound(module_id.clone()))?;
             let val = module
-                .get(&name)
+                .get(name)
                 .filter(|v| !matches!(v, Val::Undefined))
                 .ok_or(VmErrorKind::SymbolNotFound {
                     module: module_id,

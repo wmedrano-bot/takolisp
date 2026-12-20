@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    path::{Component, Path, PathBuf},
+    path::{Component, PathBuf},
 };
 
 use crate::val::{Symbol, SymbolTable, Val};
@@ -48,32 +48,30 @@ impl ModuleId {
     }
 
     pub fn file(path: impl Into<PathBuf>) -> Self {
-        Self::File(normalize_path(&path.into()))
-    }
-}
-
-fn normalize_path(path: &Path) -> PathBuf {
-    let mut normalized = Vec::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => match normalized.last() {
-                Some(Component::Normal(_)) => {
-                    normalized.pop();
+        let path = path.into();
+        let mut normalized = Vec::new();
+        for component in path.components() {
+            match component {
+                Component::CurDir => {}
+                Component::ParentDir => match normalized.last() {
+                    Some(Component::Normal(_)) => {
+                        normalized.pop();
+                    }
+                    Some(Component::RootDir | Component::Prefix(_)) => {}
+                    Some(Component::ParentDir) | None => normalized.push(component),
+                    Some(Component::CurDir) => unreachable!(),
+                },
+                Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                    normalized.push(component);
                 }
-                Some(Component::RootDir | Component::Prefix(_)) => {}
-                Some(Component::ParentDir) | None => normalized.push(component),
-                Some(Component::CurDir) => unreachable!(),
-            },
-            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
-                normalized.push(component);
             }
         }
-    }
-    if normalized.is_empty() && !path.as_os_str().is_empty() {
-        PathBuf::from(".")
-    } else {
-        normalized.iter().collect()
+        let normalized_path = if normalized.is_empty() && !path.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            normalized.iter().collect()
+        };
+        Self::File(normalized_path)
     }
 }
 
@@ -88,7 +86,7 @@ pub enum LoadState {
 pub struct Module {
     id: ModuleId,
     load_state: LoadState,
-    globals: HashMap<Symbol, Val>,
+    values: HashMap<Symbol, Val>,
     imports: HashMap<Symbol, ModuleId>,
 }
 
@@ -105,7 +103,7 @@ impl Module {
         Self {
             id,
             load_state,
-            globals: values.into_iter().collect(),
+            values: values.into_iter().collect(),
             imports: HashMap::new(),
         }
     }
@@ -134,24 +132,24 @@ impl Module {
         self.load_state = load_state;
     }
 
-    pub fn get(&self, symbol: &Symbol) -> Option<Val> {
-        self.globals.get(symbol).copied()
+    pub fn get(&self, symbol: Symbol) -> Option<Val> {
+        self.values.get(&symbol).copied()
     }
 
-    pub fn get_mut(&mut self, symbol: &Symbol) -> Option<&mut Val> {
-        self.globals.get_mut(symbol)
+    pub fn get_mut(&mut self, symbol: Symbol) -> Option<&mut Val> {
+        self.values.get_mut(&symbol)
     }
 
     pub fn insert(&mut self, symbol: Symbol, val: Val) -> Option<Val> {
-        self.globals.insert(symbol, val)
+        self.values.insert(symbol, val)
     }
 
     pub fn imports(&self) -> &HashMap<Symbol, ModuleId> {
         &self.imports
     }
 
-    pub fn get_import(&self, symbol: &Symbol) -> Option<&ModuleId> {
-        self.imports.get(symbol)
+    pub fn get_import(&self, symbol: Symbol) -> Option<&ModuleId> {
+        self.imports.get(&symbol)
     }
 
     pub fn import(&mut self, symbol: Symbol, module: ModuleId) -> Option<ModuleId> {
@@ -159,14 +157,14 @@ impl Module {
     }
 
     pub fn bindings(&self) -> impl Iterator<Item = (Symbol, Val)> {
-        self.globals
+        self.values
             .iter()
             .filter(|(_, val)| !matches!(val, Val::Undefined))
             .map(|(&sym, &val)| (sym, val))
     }
 
     pub fn values(&self) -> impl Iterator<Item = Val> {
-        self.globals.values().copied()
+        self.values.values().copied()
     }
 }
 
@@ -178,7 +176,7 @@ mod tests {
     #[test]
     fn missing_global_lookup_returns_none() {
         let module = Module::new(ModuleId::USER);
-        assert_eq!(module.get(&symbol!("x")), None);
+        assert_eq!(module.get(symbol!("x")), None);
     }
 
     #[test]
@@ -186,7 +184,7 @@ mod tests {
         let mut module = Module::new(ModuleId::USER);
         let x = symbol!("x");
         assert_eq!(module.insert(x, Val::Int(42)), None);
-        assert_eq!(module.get(&x), Some(Val::Int(42)));
+        assert_eq!(module.get(x), Some(Val::Int(42)));
     }
 
     #[test]
@@ -195,7 +193,7 @@ mod tests {
         let x = symbol!("x");
         module.insert(x, Val::Int(42));
         assert_eq!(module.insert(x, Val::Int(99)), Some(Val::Int(42)));
-        assert_eq!(module.get(&x), Some(Val::Int(99)));
+        assert_eq!(module.get(x), Some(Val::Int(99)));
     }
 
     #[test]
@@ -206,8 +204,8 @@ mod tests {
         );
         assert_eq!(module.id(), &ModuleId::USER);
         assert_eq!(module.load_state(), LoadState::Loaded);
-        assert_eq!(module.get(&symbol!("x")), Some(Val::Int(1)));
-        assert_eq!(module.get(&symbol!("y")), Some(Val::Int(2)));
+        assert_eq!(module.get(symbol!("x")), Some(Val::Int(1)));
+        assert_eq!(module.get(symbol!("y")), Some(Val::Int(2)));
     }
 
     #[test]
@@ -250,7 +248,7 @@ mod tests {
     fn new_module_has_no_imports() {
         let module = Module::new(ModuleId::USER);
         assert!(module.imports().is_empty());
-        assert_eq!(module.get_import(&symbol!("math")), None);
+        assert_eq!(module.get_import(symbol!("math")), None);
     }
 
     #[test]
@@ -260,7 +258,7 @@ mod tests {
         let math_mod = ModuleId::internal(math);
 
         assert_eq!(module.import(math, math_mod.clone()), None);
-        assert_eq!(module.get_import(&math), Some(&math_mod));
+        assert_eq!(module.get_import(math), Some(&math_mod));
         assert_eq!(module.imports().get(&math), Some(&math_mod));
     }
 
@@ -273,7 +271,7 @@ mod tests {
 
         module.import(math, math_mod.clone());
         assert_eq!(module.import(math, file_math_mod.clone()), Some(math_mod));
-        assert_eq!(module.get_import(&math), Some(&file_math_mod));
+        assert_eq!(module.get_import(math), Some(&file_math_mod));
     }
 
     #[test]

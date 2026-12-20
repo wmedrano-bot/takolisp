@@ -259,7 +259,7 @@ impl Vm {
                             std::hint::cold_path();
                             VmErrorKind::ModuleNotFound(call_frame.module_id.clone())
                         })?
-                        .get_mut(sym)
+                        .get_mut(*sym)
                         .filter(|v| !matches!(**v, Val::Undefined))
                         .ok_or_else(|| {
                             std::hint::cold_path();
@@ -288,7 +288,7 @@ impl Vm {
                         .get(module)
                         .ok_or_else(|| VmErrorKind::ModuleNotFound(module.clone()))?;
                     let val = mod_ref
-                        .get(sym)
+                        .get(*sym)
                         .filter(|v| !matches!(v, Val::Undefined))
                         .ok_or_else(|| VmErrorKind::SymbolNotFound {
                             module: module.clone(),
@@ -1374,7 +1374,7 @@ mod tests {
         let add_and_inc = vm.heap_mut().symbols.intern("add-and-inc");
         assert_eq!(
             vm.heap().bytecode_functions.get(named_fn).unwrap().name(),
-            Some(&add_and_inc)
+            Some(add_and_inc)
         );
     }
 
@@ -1395,7 +1395,7 @@ mod tests {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(define x 42)"), Ok(Val::Nil));
         let user_module = vm.module(&ModuleId::internal(symbol!("user"))).unwrap();
-        assert_eq!(user_module.get(&symbol!("x")), Some(Val::Int(42)));
+        assert_eq!(user_module.get(symbol!("x")), Some(Val::Int(42)));
     }
 
     #[test]
@@ -1412,7 +1412,7 @@ mod tests {
         assert_eq!(
             vm.module(&ModuleId::internal(symbol!("user")))
                 .unwrap()
-                .get(&symbol!("x")),
+                .get(symbol!("x")),
             None
         );
     }
@@ -1461,13 +1461,13 @@ mod tests {
 
         assert_eq!(vm.eval(setter_and_adder, [Val::Int(23)]), Ok(Val::Int(123)));
         assert_eq!(
-            vm.module(&math_mod).unwrap().get(&symbol!("saved")),
+            vm.module(&math_mod).unwrap().get(symbol!("saved")),
             Some(Val::Int(123))
         );
         assert_eq!(
             vm.module(&ModuleId::internal(symbol!("user")))
                 .unwrap()
-                .get(&symbol!("saved")),
+                .get(symbol!("saved")),
             None
         );
 
@@ -1480,13 +1480,13 @@ mod tests {
             Ok(Val::Int(106))
         );
         assert_eq!(
-            vm.module(&math_mod).unwrap().get(&symbol!("saved")),
+            vm.module(&math_mod).unwrap().get(symbol!("saved")),
             Some(Val::Int(105))
         );
         assert_eq!(
             vm.module(&ModuleId::internal(symbol!("user")))
                 .unwrap()
-                .get(&symbol!("after")),
+                .get(symbol!("after")),
             Some(Val::Int(105))
         );
     }
@@ -1495,13 +1495,13 @@ mod tests {
     fn lookup_falls_back_to_global_module() {
         let mut vm = Vm::new();
         assert!(matches!(
-            vm.module(&ModuleId::GLOBAL).unwrap().get(&symbol!("+")),
+            vm.module(&ModuleId::GLOBAL).unwrap().get(symbol!("+")),
             Some(Val::NativeFunction(_))
         ));
         assert_eq!(
             vm.module(&ModuleId::internal(symbol!("user")))
                 .unwrap()
-                .get(&symbol!("+")),
+                .get(symbol!("+")),
             None
         );
 
@@ -1842,7 +1842,7 @@ mod tests {
         assert_eq!(res, Ok(Val::Int(42)));
         let module = vm.module(&file_mod).unwrap();
         assert!(module.is_loaded());
-        assert_eq!(module.get(&symbol!("answer")), Some(Val::Int(42)));
+        assert_eq!(module.get(symbol!("answer")), Some(Val::Int(42)));
     }
 
     #[test]
@@ -2039,11 +2039,7 @@ mod tests {
         let other_mod = ModuleId::internal(symbol!("other"));
         vm.eval_str_in(other_mod.clone(), "(define (boom) (/ 1 0))")
             .unwrap();
-        let boom = vm
-            .module(&other_mod)
-            .unwrap()
-            .get(&symbol!("boom"))
-            .unwrap();
+        let boom = vm.module(&other_mod).unwrap().get(symbol!("boom")).unwrap();
         vm.module_or_init(&ModuleId::USER)
             .insert(symbol!("boom"), boom);
 
@@ -2214,7 +2210,7 @@ mod tests {
             Ok(Val::Int(100))
         );
         assert_eq!(
-            vm.module(&mod_a).unwrap().get(&symbol!("x")),
+            vm.module(&mod_a).unwrap().get(symbol!("x")),
             Some(Val::Int(42))
         );
     }

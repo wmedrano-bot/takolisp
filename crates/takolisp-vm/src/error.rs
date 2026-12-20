@@ -251,7 +251,7 @@ impl VmErrorKind {
             VmErrorKind::ImportNotFound { module, alias } => {
                 let symbols = vm.map(|vm| &vm.heap().symbols);
                 f.write_str("no import named `")?;
-                fmt_symbol(f, alias, symbols)?;
+                fmt_symbol(f, *alias, symbols)?;
                 f.write_str("` in module ")?;
                 module.fmt_with(f, symbols)
             }
@@ -263,7 +263,7 @@ impl VmErrorKind {
             } => {
                 let symbols = vm.map(|vm| &vm.heap().symbols);
                 f.write_str("import alias `")?;
-                fmt_symbol(f, alias, symbols)?;
+                fmt_symbol(f, *alias, symbols)?;
                 f.write_str("` is already bound to ")?;
                 existing.fmt_with(f, symbols)?;
                 f.write_str(", cannot rebind to ")?;
@@ -272,7 +272,7 @@ impl VmErrorKind {
             VmErrorKind::SymbolNotFound { module, name } => {
                 let symbols = vm.map(|vm| &vm.heap().symbols);
                 f.write_str("symbol `")?;
-                fmt_symbol(f, name, symbols)?;
+                fmt_symbol(f, *name, symbols)?;
                 f.write_str("` not found in module ")?;
                 module.fmt_with(f, symbols)
             }
@@ -298,12 +298,12 @@ impl VmErrorKind {
 
 fn fmt_symbol(
     f: &mut std::fmt::Formatter<'_>,
-    sym: &Symbol,
+    sym: Symbol,
     symbols: Option<&SymbolTable>,
 ) -> std::fmt::Result {
-    match symbols.and_then(|table| table.resolve(sym)) {
+    match symbols.and_then(|table| table.resolve(&sym)) {
         Some(s) => f.write_str(s),
-        None => std::fmt::Display::fmt(sym, f),
+        None => std::fmt::Display::fmt(&sym, f),
     }
 }
 
@@ -644,7 +644,7 @@ mod tests {
         vm.eval_str_in(math_mod.clone(), "(define (boom) (/ 1 0))")
             .unwrap();
         let boom_sym = symbol!("boom");
-        let boom = vm.module(&math_mod).unwrap().get(&boom_sym).unwrap();
+        let boom = vm.module(&math_mod).unwrap().get(boom_sym).unwrap();
         vm.module_or_init(&crate::ModuleId::USER)
             .insert(boom_sym, boom);
 

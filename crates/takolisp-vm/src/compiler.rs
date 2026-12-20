@@ -80,11 +80,11 @@ impl FunctionScope {
         }
     }
 
-    fn find_local(&self, name: &Symbol) -> Option<usize> {
-        if let Some((_, local_idx)) = self.active_locals.iter().rfind(|(local, _)| local == name) {
+    fn find_local(&self, name: Symbol) -> Option<usize> {
+        if let Some((_, local_idx)) = self.active_locals.iter().rfind(|(local, _)| *local == name) {
             return Some(*local_idx);
         }
-        if let Some(local_idx) = self.parameters.iter().rposition(|param| param == name) {
+        if let Some(local_idx) = self.parameters.iter().rposition(|param| *param == name) {
             return Some(local_idx);
         }
         None
@@ -197,7 +197,7 @@ impl<'a> Compiler<'a> {
                     .modules
                     .get_mut(&self.module)
                     .ok_or_else(|| CompilerError::ModuleNotFound(self.module.clone()))?;
-                if current_module.get(name).is_none() {
+                if current_module.get(*name).is_none() {
                     current_module.insert(*name, Val::Undefined);
                 }
                 self.prepare_module(value, false)?;
@@ -222,7 +222,7 @@ impl<'a> Compiler<'a> {
                     .modules
                     .get_mut(&self.module)
                     .expect("checked module exists");
-                match current_module.get_import(alias) {
+                match current_module.get_import(*alias) {
                     Some(existing) if existing == module => {}
                     None => {
                         current_module.import(*alias, module.clone());
@@ -294,16 +294,16 @@ impl<'a> Compiler<'a> {
         idx
     }
 
-    fn resolve_capture(&mut self, scope_idx: usize, ident: &Symbol) -> Option<usize> {
+    fn resolve_capture(&mut self, scope_idx: usize, name: Symbol) -> Option<usize> {
         let parent_idx = scope_idx.checked_sub(1)?;
         let scope = &self.scopes[parent_idx];
-        let source = if let Some(local_idx) = scope.find_local(ident) {
+        let source = if let Some(local_idx) = scope.find_local(name) {
             UpvalueSource::Local(local_idx)
         } else {
-            let parent_capture_idx = self.resolve_capture(parent_idx, ident)?;
+            let parent_capture_idx = self.resolve_capture(parent_idx, name)?;
             UpvalueSource::Capture(parent_capture_idx)
         };
-        Some(self.scopes[scope_idx].add_capture(*ident, source))
+        Some(self.scopes[scope_idx].add_capture(name, source))
     }
 
     fn compile_one(&mut self, ast: &Ast, tail_call: bool) -> Result<(), CompilerError> {
@@ -346,7 +346,7 @@ impl<'a> Compiler<'a> {
             }
             AstKind::Set { name, value } => self.compile_set(*name, value)?,
             AstKind::Lookup { module_alias, name } => {
-                self.compile_lookup(module_alias.as_ref(), name)?;
+                self.compile_lookup(*module_alias, *name)?;
             }
             AstKind::Lambda {
                 name,
@@ -379,7 +379,7 @@ impl<'a> Compiler<'a> {
     fn compile_set(&mut self, name: Symbol, value: &Ast) -> Result<(), CompilerError> {
         self.compile_one(value, false)?;
         // 1. Local variables
-        if let Some(idx) = self.current_scope().find_local(&name) {
+        if let Some(idx) = self.current_scope().find_local(name) {
             self.push(Instruction::SetLocal(idx));
             self.push(Instruction::PushConst(Val::Nil));
             return Ok(());
@@ -387,7 +387,7 @@ impl<'a> Compiler<'a> {
 
         // 2. Enclosing lexical scope (closure capture)
         let scope_idx = self.scopes.len() - 1;
-        if let Some(upvalue_idx) = self.resolve_capture(scope_idx, &name) {
+        if let Some(upvalue_idx) = self.resolve_capture(scope_idx, name) {
             self.push(Instruction::SetUpvalue(upvalue_idx));
             return Ok(());
         }
@@ -403,8 +403,8 @@ impl<'a> Compiler<'a> {
 
     fn compile_lookup(
         &mut self,
-        module_alias: Option<&Symbol>,
-        ident: &Symbol,
+        module_alias: Option<Symbol>,
+        name: Symbol,
     ) -> Result<(), CompilerError> {
         // 1. Lookup from module
         if let Some(alias) = module_alias {
@@ -418,21 +418,21 @@ impl<'a> Compiler<'a> {
                     .get_import(alias)
                     .ok_or_else(|| CompilerError::ImportNotFound {
                         module: self.module.clone(),
-                        alias: *alias,
+                        alias,
                     })?;
-            self.push(Instruction::Lookup(target_module.clone(), *ident));
+            self.push(Instruction::Lookup(target_module.clone(), name));
             return Ok(());
         }
 
         // 2. Local variables
-        if let Some(idx) = self.current_scope().find_local(ident) {
+        if let Some(idx) = self.current_scope().find_local(name) {
             self.push(Instruction::LookupLocal(idx));
             return Ok(());
         }
 
         // 3. Enclosing lexical scope (closure capture)
         let scope_idx = self.scopes.len() - 1;
-        if let Some(upvalue_idx) = self.resolve_capture(scope_idx, ident) {
+        if let Some(upvalue_idx) = self.resolve_capture(scope_idx, name) {
             self.push(Instruction::LookupUpvalue(upvalue_idx));
             return Ok(());
         }
@@ -443,19 +443,19 @@ impl<'a> Compiler<'a> {
             .modules
             .get(&self.module)
             .ok_or_else(|| CompilerError::ModuleNotFound(self.module.clone()))?;
-        let target_module = if current_module.get(ident).is_some() {
+        let target_module = if current_module.get(name).is_some() {
             self.module.clone()
         } else if self
             .heap
             .modules
             .get(&ModuleId::GLOBAL)
-            .is_some_and(|global| global.get(ident).is_some())
+            .is_some_and(|global| global.get(name).is_some())
         {
             ModuleId::GLOBAL
         } else {
             self.module.clone()
         };
-        self.push(Instruction::Lookup(target_module, *ident));
+        self.push(Instruction::Lookup(target_module, name));
         Ok(())
     }
 
@@ -1142,7 +1142,7 @@ mod tests {
                 Instruction::MakeClosure(handle) => {
                     let f = heap.bytecode_functions.get(*handle).unwrap();
                     closures.extend(collect_closures(f, heap));
-                    closures.push((f.name().cloned(), f.captures().to_vec()));
+                    closures.push((f.name(), f.captures().to_vec()));
                 }
                 _ => {}
             }
@@ -1499,7 +1499,7 @@ mod tests {
 
         Compiler::for_module(module_id.clone(), &mut heap);
         assert_eq!(
-            heap.modules.get(&module_id).unwrap().get(&existing),
+            heap.modules.get(&module_id).unwrap().get(existing),
             Some(Val::Int(7))
         );
     }
@@ -1519,10 +1519,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            heap.modules
-                .get(&current)
-                .unwrap()
-                .get_import(&symbol!("f")),
+            heap.modules.get(&current).unwrap().get_import(symbol!("f")),
             Some(&ModuleId::file("path/to/file.tl"))
         );
         assert_eq!(
@@ -1548,10 +1545,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            heap.modules
-                .get(&current)
-                .unwrap()
-                .get_import(&symbol!("m")),
+            heap.modules.get(&current).unwrap().get_import(symbol!("m")),
             Some(&math_id)
         );
         assert_eq!(
@@ -1615,9 +1609,9 @@ mod tests {
             .unwrap();
 
         let user_mod = heap.modules.get(&current).unwrap();
-        assert_eq!(user_mod.get(&existing), Some(Val::Int(99)));
-        assert_eq!(user_mod.get(&symbol!("fresh")), Some(Val::Undefined));
-        assert_eq!(user_mod.get(&symbol!("nested")), Some(Val::Undefined));
+        assert_eq!(user_mod.get(existing), Some(Val::Int(99)));
+        assert_eq!(user_mod.get(symbol!("fresh")), Some(Val::Undefined));
+        assert_eq!(user_mod.get(symbol!("nested")), Some(Val::Undefined));
     }
 
     #[test]

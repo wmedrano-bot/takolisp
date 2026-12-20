@@ -70,8 +70,8 @@ impl BytecodeFunction {
         &self.module
     }
 
-    pub fn name(&self) -> Option<&Symbol> {
-        self.name.as_ref()
+    pub fn name(&self) -> Option<Symbol> {
+        self.name
     }
 
     pub fn instructions(&self) -> &Arc<[Instruction]> {
