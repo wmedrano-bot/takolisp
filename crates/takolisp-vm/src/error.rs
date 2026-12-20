@@ -90,7 +90,7 @@ pub struct StackFrame {
 }
 
 impl StackFrame {
-    pub fn module<'a>(&self, heap: &'a Heap) -> Option<&'a crate::ModuleId> {
+    pub fn module<'a>(&self, heap: &'a Heap) -> Option<&'a crate::ModuleSource> {
         match &self.func {
             Val::BytecodeFunction(handle) => heap
                 .bytecode_functions
@@ -175,20 +175,20 @@ pub enum VmErrorKind {
         expected: &'static str,
         actual: Val,
     },
-    ModuleNotFound(crate::ModuleId),
+    ModuleNotFound(crate::ModuleSource),
     ImportNotFound {
-        module: crate::ModuleId,
+        module: crate::ModuleSource,
         alias: Symbol,
     },
     DefineNotAtTopLevel,
     ImportNotAtTopLevel,
     ImportAliasConflict {
         alias: Symbol,
-        existing: crate::ModuleId,
-        new: crate::ModuleId,
+        existing: crate::ModuleSource,
+        new: crate::ModuleSource,
     },
     SymbolNotFound {
-        module: crate::ModuleId,
+        module: crate::ModuleSource,
         name: Symbol,
     },
     ParseError {
@@ -435,7 +435,7 @@ pub(crate) use assert_vm_err;
 mod tests {
     use super::*;
     use crate::symbol;
-    use crate::{ModuleId, Vm, val::function::BytecodeFunctionBuilder};
+    use crate::{ModuleSource, Vm, val::function::BytecodeFunctionBuilder};
 
     #[test]
     fn arity_mismatch_is_readable() {
@@ -445,7 +445,7 @@ mod tests {
                 .bytecode_functions
                 .insert(
                     BytecodeFunctionBuilder {
-                        module: ModuleId::internal(symbol!("test")),
+                        module: ModuleSource::internal(symbol!("test")),
                         ..Default::default()
                     }
                     .build(),
@@ -457,7 +457,7 @@ mod tests {
                 .bytecode_functions
                 .insert(
                     BytecodeFunctionBuilder {
-                        module: ModuleId::internal(symbol!("test")),
+                        module: ModuleSource::internal(symbol!("test")),
                         name: Some(symbol!("add")),
                         parameters: vec![symbol!("a"), symbol!("b")],
                         ..Default::default()
@@ -651,12 +651,14 @@ mod tests {
     #[test]
     fn vm_error_displays_rust_style_stack_trace() {
         let mut vm = Vm::new();
-        let math_mod = crate::ModuleId::file("lib/math.tl");
+        let math_mod = crate::ModuleSource::file("lib/math.tl");
         vm.eval_str_in(math_mod.clone(), "(define (boom) (/ 1 0))")
             .unwrap();
         let boom_sym = symbol!("boom");
         let boom = vm.module(&math_mod).unwrap().get(boom_sym).unwrap();
-        vm.module_or_init(&crate::ModuleId::USER)
+        vm.heap
+            .modules
+            .get_or_create(&crate::ModuleSource::USER)
             .insert(boom_sym, boom);
 
         let err = vm

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use crate::{
-    Heap, Module, ModuleId,
+    Heap, Module, ModuleSource,
     builtins::{exact_args, register_module},
     error::{IoError, VmErrorKind},
     val::{Val, function::NativeFunction},
@@ -26,7 +26,7 @@ pub static MKDIR_FN: NativeFunction = NativeFunction::new(
 pub(crate) const BUILTINS: &[&NativeFunction] = &[&READ_FN, &WRITE_FN, &MKDIR_FN];
 
 pub fn register(heap: &mut Heap) -> Module {
-    register_module(ModuleId::FS, BUILTINS, heap)
+    register_module(ModuleSource::FS, BUILTINS, heap)
 }
 
 fn read_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {

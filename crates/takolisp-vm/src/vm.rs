@@ -8,7 +8,7 @@ use crate::{
     compiler::Compiler,
     error::{IoError, StackFrame, StackTrace, VmError, VmErrorKind},
     heap::Heap,
-    module::{LoadState, Module, ModuleId},
+    module::{LoadState, Module, ModuleSource},
     upvalue::{OpenUpvalues, Upvalue},
     val::{
         Val,
@@ -40,7 +40,7 @@ enum FrameKind {
 pub(crate) struct CallFrame {
     kind: FrameKind,
     return_address: ReturnAddress,
-    module_id: ModuleId,
+    module_source: ModuleSource,
     instructions: Arc<[Instruction]>,
     instruction_idx: usize,
     pub(crate) stack_start: usize,
@@ -60,9 +60,9 @@ impl Vm {
         ];
         for register in all_builtins {
             let module = register(&mut vm.heap);
-            vm.heap.modules.insert(module.id().clone(), module);
+            vm.heap.modules.insert(module);
         }
-        vm.module_or_init(&ModuleId::USER);
+        vm.heap.modules.get_or_create(&ModuleSource::USER);
         vm
     }
 
@@ -74,15 +74,8 @@ impl Vm {
         &mut self.heap
     }
 
-    pub fn module(&self, id: &ModuleId) -> Option<&Module> {
-        self.heap.modules.get(id)
-    }
-
-    pub(crate) fn module_or_init(&mut self, id: &ModuleId) -> &mut Module {
-        self.heap
-            .modules
-            .entry(id.clone())
-            .or_insert_with(|| Module::new(id.clone()))
+    pub fn module(&self, module_source: &ModuleSource) -> Option<&Module> {
+        self.heap.modules.get(module_source)
     }
 
     pub fn eval(
@@ -100,7 +93,7 @@ impl Vm {
         call_frames.push(CallFrame {
             kind: FrameKind::EvalTrampoline,
             return_address: ReturnAddress::Exit,
-            module_id: ModuleId::USER,
+            module_source: ModuleSource::USER,
             instructions,
             instruction_idx: 0,
             stack_start: 0,
@@ -113,22 +106,26 @@ impl Vm {
     }
 
     pub fn eval_str(&mut self, source: &str) -> Result<Val, VmError> {
-        self.eval_str_in(ModuleId::USER, source)
+        self.eval_str_in(ModuleSource::USER, source)
     }
 
-    pub fn eval_str_in(&mut self, module: ModuleId, source: &str) -> Result<Val, VmError> {
+    pub fn eval_str_in(&mut self, module: ModuleSource, source: &str) -> Result<Val, VmError> {
         self.eval_source_in(module, SmolStr::from(source), false)
     }
 
     pub fn load_file(&mut self, path: impl AsRef<std::path::Path>) -> Result<Val, VmError> {
         let path = path.as_ref();
-        let module_id = ModuleId::file(path);
+        let module_source = ModuleSource::file(path);
         let source = read_file_to_string(path).map_err(VmErrorKind::from)?;
-        self.module_or_init(&module_id)
+        self.heap
+            .modules
+            .get_or_create(&module_source)
             .set_load_state(LoadState::Loading);
-        let eval_res = self.eval_source_in(module_id.clone(), source, true);
+        let eval_res = self.eval_source_in(module_source.clone(), source, true);
         if eval_res.is_err() {
-            self.module_or_init(&module_id)
+            self.heap
+                .modules
+                .get_or_create(&module_source)
                 .set_load_state(LoadState::Unloaded);
         }
         eval_res
@@ -136,14 +133,14 @@ impl Vm {
 
     fn compile_source_in(
         &mut self,
-        module_id: ModuleId,
+        module_source: ModuleSource,
         source: SmolStr,
         as_module: bool,
     ) -> Result<BytecodeFunction, VmErrorKind> {
-        self.module_or_init(&module_id);
-        let ast = Ast::parse_in(module_id.clone(), &source, &mut self.heap)
+        self.heap.modules.get_or_create(&module_source);
+        let ast = Ast::parse_in(module_source.clone(), &source, &mut self.heap)
             .map_err(|error| VmErrorKind::ParseError { source, error })?;
-        let compiler = Compiler::for_module(module_id, &mut self.heap);
+        let compiler = Compiler::for_module(module_source, &mut self.heap);
         let bytecode = if as_module {
             compiler.compile_module(&ast)?
         } else {
@@ -154,13 +151,13 @@ impl Vm {
 
     fn eval_source_in(
         &mut self,
-        module_id: ModuleId,
+        module_source: ModuleSource,
         source: SmolStr,
         as_module: bool,
     ) -> Result<Val, VmError> {
-        let bytecode = self.compile_source_in(module_id, source, as_module)?;
+        let bytecode = self.compile_source_in(module_source, source, as_module)?;
         let locals_count = bytecode.locals_count();
-        let module_id = bytecode.module().clone();
+        let module_source = bytecode.module().clone();
         let instructions = bytecode.instructions().clone();
         let func_val = Val::BytecodeFunction(
             self.heap
@@ -175,7 +172,7 @@ impl Vm {
         call_frames.push(CallFrame {
             kind: FrameKind::Normal,
             return_address: ReturnAddress::Exit,
-            module_id,
+            module_source,
             instructions,
             instruction_idx: 0,
             stack_start: 0,
@@ -202,9 +199,11 @@ impl Vm {
                         });
                     }
                     if frame.kind == FrameKind::ModuleImport {
-                        self.module_or_init(&frame.module_id)
+                        self.heap
+                            .modules
+                            .get_or_create(&frame.module_source)
                             .set_load_state(LoadState::Unloaded);
-                        if let ModuleId::File(path) = frame.module_id {
+                        if let ModuleSource::File(path) = frame.module_source {
                             err = VmErrorKind::ModuleLoadError {
                                 path,
                                 error: Box::new(err),
@@ -242,8 +241,10 @@ impl Vm {
                     let defined = self
                         .heap
                         .modules
-                        .get_mut(&call_frame.module_id)
-                        .ok_or_else(|| VmErrorKind::ModuleNotFound(call_frame.module_id.clone()))?
+                        .get_mut(&call_frame.module_source)
+                        .ok_or_else(|| {
+                            VmErrorKind::ModuleNotFound(call_frame.module_source.clone())
+                        })?
                         .define_slot(*slot, val);
                     if !defined {
                         std::hint::cold_path();
@@ -259,10 +260,10 @@ impl Vm {
                     let module = self
                         .heap
                         .modules
-                        .get_mut(&call_frame.module_id)
+                        .get_mut(&call_frame.module_source)
                         .ok_or_else(|| {
                             std::hint::cold_path();
-                            VmErrorKind::ModuleNotFound(call_frame.module_id.clone())
+                            VmErrorKind::ModuleNotFound(call_frame.module_source.clone())
                         })?;
                     if let Some(dst) = module.get_slot_mut(*slot) {
                         *dst = val;
@@ -270,7 +271,7 @@ impl Vm {
                         std::hint::cold_path();
                         return Err(match module.symbol_for_slot(*slot) {
                             Some(name) => VmErrorKind::SymbolNotFound {
-                                module: call_frame.module_id.clone(),
+                                module: call_frame.module_source.clone(),
                                 name,
                             },
                             None => VmErrorKind::InvalidBytecode,
@@ -288,17 +289,17 @@ impl Vm {
                         VmErrorKind::StackUnderflow
                     })? = val;
                 }
-                Instruction::Lookup(module_id, slot) => {
+                Instruction::Lookup(module_source, slot) => {
                     let module = self
                         .heap
                         .modules
-                        .get(module_id)
-                        .ok_or_else(|| VmErrorKind::ModuleNotFound(module_id.clone()))?;
+                        .get(module_source)
+                        .ok_or_else(|| VmErrorKind::ModuleNotFound(module_source.clone()))?;
                     let Some(val) = module.get_slot(*slot) else {
                         std::hint::cold_path();
                         return Err(match module.symbol_for_slot(*slot) {
                             Some(name) => VmErrorKind::SymbolNotFound {
-                                module: module_id.clone(),
+                                module: module_source.clone(),
                                 name,
                             },
                             None => VmErrorKind::InvalidBytecode,
@@ -431,12 +432,12 @@ impl Vm {
                         .ok_or_else(|| VmErrorKind::ModuleNotFound(module.clone()))?
                         .set_load_state(LoadState::Loaded);
                 }
-                Instruction::EnsureLoaded(module_id) => {
-                    let module_id = module_id.clone();
-                    let ModuleId::File(ref path) = module_id else {
+                Instruction::EnsureLoaded(module_source) => {
+                    let module_source = module_source.clone();
+                    let ModuleSource::File(ref path) = module_source else {
                         continue;
                     };
-                    if let Some(module) = self.module(&module_id) {
+                    if let Some(module) = self.module(&module_source) {
                         match module.load_state() {
                             LoadState::Loaded => continue,
                             LoadState::Loading => {
@@ -450,7 +451,9 @@ impl Vm {
                     }
                     let bytecode = read_file_to_string(path)
                         .map_err(VmErrorKind::from)
-                        .and_then(|source| self.compile_source_in(module_id.clone(), source, true))
+                        .and_then(|source| {
+                            self.compile_source_in(module_source.clone(), source, true)
+                        })
                         .map_err(|err| VmErrorKind::ModuleLoadError {
                             path: path.clone(),
                             error: Box::new(err),
@@ -460,7 +463,9 @@ impl Vm {
                     let instructions = bytecode.instructions().clone();
                     let func_val =
                         Val::BytecodeFunction(self.heap.bytecode_functions.insert(bytecode)?);
-                    self.module_or_init(&module_id)
+                    self.heap
+                        .modules
+                        .get_or_create(&module_source)
                         .set_load_state(LoadState::Loading);
                     let stack_start = self.stack.len();
                     self.stack
@@ -468,7 +473,7 @@ impl Vm {
                     let new_call_frame = CallFrame {
                         kind: FrameKind::ModuleImport,
                         return_address: ReturnAddress::Discard,
-                        module_id: bytecode_module,
+                        module_source: bytecode_module,
                         instructions,
                         instruction_idx: 0,
                         stack_start,
@@ -530,7 +535,7 @@ impl Vm {
                         call_frames.push(CallFrame {
                             kind,
                             return_address,
-                            module_id: ModuleId::GLOBAL,
+                            module_source: ModuleSource::GLOBAL,
                             instructions: Arc::default(),
                             instruction_idx: 0,
                             stack_start,
@@ -564,7 +569,7 @@ impl Vm {
         let new_call_frame = CallFrame {
             kind: FrameKind::Normal,
             return_address: ReturnAddress::Stack(func_idx),
-            module_id: bytecode_function.module().clone(),
+            module_source: bytecode_function.module().clone(),
             instructions: bytecode_function.instructions().clone(),
             instruction_idx: 0,
             stack_start,
@@ -1406,15 +1411,15 @@ mod tests {
     fn evaluating_source_defaults_to_user_module() {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(define x 42)"), Ok(Val::Nil));
-        let user_module = vm.module(&ModuleId::internal(symbol!("user"))).unwrap();
+        let user_module = vm.module(&ModuleSource::internal(symbol!("user"))).unwrap();
         assert_eq!(user_module.get(symbol!("x")), Some(Val::Int(42)));
     }
 
     #[test]
     fn evaluating_in_distinct_modules_isolates_definitions() {
         let mut vm = Vm::new();
-        let mod_a = ModuleId::internal(symbol!("mod_a"));
-        let mod_b = ModuleId::file("examples/mod_b.tl");
+        let mod_a = ModuleSource::internal(symbol!("mod_a"));
+        let mod_b = ModuleSource::file("examples/mod_b.tl");
 
         assert_eq!(vm.eval_str_in(mod_a.clone(), "(define x 10)"), Ok(Val::Nil));
         assert_eq!(vm.eval_str_in(mod_b.clone(), "(define x 20)"), Ok(Val::Nil));
@@ -1422,7 +1427,7 @@ mod tests {
         assert_eq!(vm.eval_str_in(mod_a.clone(), "(+ x 1)"), Ok(Val::Int(11)));
         assert_eq!(vm.eval_str_in(mod_b.clone(), "(+ x 1)"), Ok(Val::Int(21)));
         assert_eq!(
-            vm.module(&ModuleId::internal(symbol!("user")))
+            vm.module(&ModuleSource::internal(symbol!("user")))
                 .unwrap()
                 .get(symbol!("x")),
             None
@@ -1437,10 +1442,10 @@ mod tests {
         };
         assert_eq!(
             vm.heap().bytecode_functions.get(user_fn).unwrap().module(),
-            &ModuleId::internal(symbol!("user"))
+            &ModuleSource::internal(symbol!("user"))
         );
 
-        let custom_mod = ModuleId::file("lib/math.tl");
+        let custom_mod = ModuleSource::file("lib/math.tl");
         let Val::BytecodeFunction(custom_fn) = vm
             .eval_str_in(custom_mod.clone(), "(lambda (x) x)")
             .unwrap()
@@ -1460,7 +1465,7 @@ mod tests {
     #[test]
     fn bytecode_function_looks_up_in_its_own_module() {
         let mut vm = Vm::new();
-        let math_mod = ModuleId::internal(symbol!("math"));
+        let math_mod = ModuleSource::internal(symbol!("math"));
 
         vm.eval_str_in(math_mod.clone(), "(define base 100)")
             .unwrap();
@@ -1470,7 +1475,9 @@ mod tests {
 
         // Also verify calling from another module preserves both modules' scopes.
         let run_math = vm.heap_mut().symbols.intern("run-math");
-        vm.module_or_init(&ModuleId::internal(symbol!("user")))
+        vm.heap
+            .modules
+            .get_or_create(&ModuleSource::internal(symbol!("user")))
             .insert(run_math, adder);
         assert_eq!(
             vm.eval_str("(define base 1) (+ base (run-math 5))"),
@@ -1482,17 +1489,17 @@ mod tests {
     fn lookup_falls_back_to_global_module() {
         let mut vm = Vm::new();
         assert!(matches!(
-            vm.module(&ModuleId::GLOBAL).unwrap().get(symbol!("+")),
+            vm.module(&ModuleSource::GLOBAL).unwrap().get(symbol!("+")),
             Some(Val::NativeFunction(_))
         ));
         assert_eq!(
-            vm.module(&ModuleId::internal(symbol!("user")))
+            vm.module(&ModuleSource::internal(symbol!("user")))
                 .unwrap()
                 .get(symbol!("+")),
             None
         );
 
-        vm.eval_str_in(ModuleId::GLOBAL, "(define shared 7)")
+        vm.eval_str_in(ModuleSource::GLOBAL, "(define shared 7)")
             .unwrap();
         assert_eq!(vm.eval_str("(+ shared 3)"), Ok(Val::Int(10)));
     }
@@ -1500,10 +1507,10 @@ mod tests {
     #[test]
     fn module_definition_shadows_global_symbol_without_mutating_global() {
         let mut vm = Vm::new();
-        vm.eval_str_in(ModuleId::GLOBAL, "(define shared 7)")
+        vm.eval_str_in(ModuleSource::GLOBAL, "(define shared 7)")
             .unwrap();
 
-        let custom_mod = ModuleId::internal(symbol!("custom"));
+        let custom_mod = ModuleSource::internal(symbol!("custom"));
         assert_eq!(
             vm.eval_str_in(custom_mod.clone(), "(define shared 100) (+ shared 3)"),
             Ok(Val::Int(103))
@@ -1514,7 +1521,7 @@ mod tests {
     #[test]
     fn define_in_missing_module_returns_module_not_found_error() {
         let mut vm = Vm::new();
-        let missing_mod = ModuleId::internal(symbol!("missing"));
+        let missing_mod = ModuleSource::internal(symbol!("missing"));
         let func = Val::BytecodeFunction(
             vm.heap_mut()
                 .bytecode_functions
@@ -1540,7 +1547,7 @@ mod tests {
     #[test]
     fn import_allows_qualified_lookup_across_modules() {
         let mut vm = Vm::new();
-        let math_mod = ModuleId::file("lib/math.tl");
+        let math_mod = ModuleSource::file("lib/math.tl");
         assert_eq!(
             vm.eval_str_in(math_mod.clone(), "(define inc (lambda (x) (+ x 1)))"),
             Ok(Val::Nil)
@@ -1560,12 +1567,12 @@ mod tests {
     fn vm_with_loaded_modules(paths: &[&str]) -> Vm {
         let mut vm = Vm::new();
         for path in paths {
-            let id = ModuleId::file(*path);
-            vm.eval_str_in(id.clone(), "(define inc (lambda (x) (+ x 1)))")
+            let source = ModuleSource::file(*path);
+            vm.eval_str_in(source.clone(), "(define inc (lambda (x) (+ x 1)))")
                 .unwrap();
             vm.heap
                 .modules
-                .get_mut(&id)
+                .get_mut(&source)
                 .unwrap()
                 .set_load_state(LoadState::Loaded);
         }
@@ -1590,8 +1597,8 @@ mod tests {
             vm.eval_str(r#"(import "lib/other.tl" as m)"#),
             VmErrorKind::ImportAliasConflict {
                 alias: symbol!("m"),
-                existing: ModuleId::file("lib/math.tl"),
-                new: ModuleId::file("lib/other.tl"),
+                existing: ModuleSource::file("lib/math.tl"),
+                new: ModuleSource::file("lib/other.tl"),
             }
         );
         assert_eq!(
@@ -1604,7 +1611,7 @@ mod tests {
     #[test]
     fn internal_import_allows_qualified_lookup_with_default_alias() {
         let mut vm = Vm::new();
-        let math_mod = ModuleId::internal(symbol!("math"));
+        let math_mod = ModuleSource::internal(symbol!("math"));
         vm.eval_str_in(math_mod, "(define inc (lambda (x) (+ x 1)))")
             .unwrap();
 
@@ -1614,7 +1621,7 @@ mod tests {
     #[test]
     fn internal_import_allows_qualified_lookup_with_explicit_alias() {
         let mut vm = Vm::new();
-        let math_mod = ModuleId::internal(symbol!("math"));
+        let math_mod = ModuleSource::internal(symbol!("math"));
         vm.eval_str_in(math_mod, "(define inc (lambda (x) (+ x 1)))")
             .unwrap();
 
@@ -1638,7 +1645,7 @@ mod tests {
         let mut vm = Vm::new();
         assert_vm_err!(
             vm.eval_str("(import missing)"),
-            VmErrorKind::ModuleNotFound(ModuleId::internal(symbol!("missing")))
+            VmErrorKind::ModuleNotFound(ModuleSource::internal(symbol!("missing")))
         );
 
         let err = vm.eval_str("(import nonexistent_module)").unwrap_err();
@@ -1651,7 +1658,7 @@ mod tests {
     #[test]
     fn reimporting_same_internal_module_under_same_alias_is_allowed() {
         let mut vm = Vm::new();
-        let math_mod = ModuleId::internal(symbol!("math"));
+        let math_mod = ModuleSource::internal(symbol!("math"));
         vm.eval_str_in(math_mod, "(define inc (lambda (x) (+ x 1)))")
             .unwrap();
 
@@ -1662,8 +1669,8 @@ mod tests {
     #[test]
     fn importing_different_internal_module_under_existing_alias_is_error() {
         let mut vm = Vm::new();
-        let math_mod = ModuleId::internal(symbol!("math"));
-        let other_mod = ModuleId::internal(symbol!("other"));
+        let math_mod = ModuleSource::internal(symbol!("math"));
+        let other_mod = ModuleSource::internal(symbol!("other"));
         vm.eval_str_in(math_mod.clone(), "(define inc (lambda (x) (+ x 1)))")
             .unwrap();
         vm.eval_str_in(other_mod.clone(), "(define inc (lambda (x) (+ x 2)))")
@@ -1688,7 +1695,7 @@ mod tests {
     #[test]
     fn file_module_can_import_internal_module() {
         let mut vm = Vm::new();
-        let math_mod = ModuleId::internal(symbol!("math"));
+        let math_mod = ModuleSource::internal(symbol!("math"));
         vm.eval_str_in(math_mod, "(define inc (lambda (x) (+ x 1)))")
             .unwrap();
 
@@ -1722,7 +1729,7 @@ mod tests {
         assert_vm_err!(
             vm.eval_str("(define (f) g) (f) (define g 42)"),
             VmErrorKind::SymbolNotFound {
-                module: ModuleId::USER,
+                module: ModuleSource::USER,
                 name: symbol!("g"),
             }
         );
@@ -1735,7 +1742,7 @@ mod tests {
         assert_vm_err!(
             vm.eval_str("(foo)"),
             VmErrorKind::SymbolNotFound {
-                module: ModuleId::USER,
+                module: ModuleSource::USER,
                 name: symbol!("x"),
             }
         );
@@ -1752,8 +1759,8 @@ mod tests {
     #[test]
     fn mark_loaded_sets_module_loaded_state() {
         let mut vm = Vm::new();
-        let file_mod = ModuleId::file("lib/math.tl");
-        vm.module_or_init(&file_mod);
+        let file_mod = ModuleSource::file("lib/math.tl");
+        vm.heap.modules.get_or_create(&file_mod);
         assert!(!vm.module(&file_mod).unwrap().is_loaded());
 
         let func = Val::BytecodeFunction(
@@ -1780,7 +1787,7 @@ mod tests {
     #[test]
     fn mark_loaded_missing_module_returns_module_not_found_error() {
         let mut vm = Vm::new();
-        let missing_mod = ModuleId::file("lib/missing.tl");
+        let missing_mod = ModuleSource::file("lib/missing.tl");
         let func = Val::BytecodeFunction(
             vm.heap_mut()
                 .bytecode_functions
@@ -1804,8 +1811,8 @@ mod tests {
     #[test]
     fn evaluating_source_in_file_module_leaves_module_unloaded() {
         let mut vm = Vm::new();
-        let file_mod = ModuleId::file("lib/branch.tl");
-        vm.module_or_init(&file_mod);
+        let file_mod = ModuleSource::file("lib/branch.tl");
+        vm.heap.modules.get_or_create(&file_mod);
         assert!(!vm.module(&file_mod).unwrap().is_loaded());
 
         assert_eq!(
@@ -1822,7 +1829,7 @@ mod tests {
         std::fs::write(&path, "(define answer 42) (if #true answer 0)").unwrap();
 
         let mut vm = Vm::new();
-        let file_mod = ModuleId::file(&path);
+        let file_mod = ModuleSource::file(&path);
         let res = vm.load_file(&path);
         let _ = std::fs::remove_file(&path);
 
@@ -1861,7 +1868,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
 
         let mut vm = Vm::new();
-        let file_mod = ModuleId::file(&path);
+        let file_mod = ModuleSource::file(&path);
         let func = Val::BytecodeFunction(
             vm.heap_mut()
                 .bytecode_functions
@@ -1907,7 +1914,7 @@ mod tests {
 
         let _ = std::fs::remove_file(&path);
         assert_eq!(result, Ok(Val::Int(42)));
-        assert!(vm.module(&ModuleId::file(&path)).unwrap().is_loaded());
+        assert!(vm.module(&ModuleSource::file(&path)).unwrap().is_loaded());
     }
 
     #[test]
@@ -1932,7 +1939,7 @@ mod tests {
 
         let _ = std::fs::remove_file(&path);
         assert_eq!(result, Ok(Val::Int(52)));
-        assert!(vm.module(&ModuleId::file(&path)).unwrap().is_loaded());
+        assert!(vm.module(&ModuleSource::file(&path)).unwrap().is_loaded());
     }
 
     #[test]
@@ -1957,7 +1964,7 @@ mod tests {
             }
         );
         assert_eq!(
-            vm.module(&ModuleId::file(&path)).unwrap().load_state(),
+            vm.module(&ModuleSource::file(&path)).unwrap().load_state(),
             LoadState::Unloaded
         );
     }
@@ -1994,11 +2001,15 @@ mod tests {
             }
         );
         assert_eq!(
-            vm.module(&ModuleId::file(&path_a)).unwrap().load_state(),
+            vm.module(&ModuleSource::file(&path_a))
+                .unwrap()
+                .load_state(),
             LoadState::Unloaded
         );
         assert_eq!(
-            vm.module(&ModuleId::file(&path_b)).unwrap().load_state(),
+            vm.module(&ModuleSource::file(&path_b))
+                .unwrap()
+                .load_state(),
             LoadState::Unloaded
         );
     }
@@ -2019,7 +2030,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert_vm_err!(result, matches VmErrorKind::ModuleLoadError { .. });
         assert_eq!(
-            vm.module(&ModuleId::file(&path)).unwrap().load_state(),
+            vm.module(&ModuleSource::file(&path)).unwrap().load_state(),
             LoadState::Unloaded
         );
     }
@@ -2027,11 +2038,13 @@ mod tests {
     #[test]
     fn nested_calls_error_captures_stack_trace_innermost_first() {
         let mut vm = Vm::new();
-        let other_mod = ModuleId::internal(symbol!("other"));
+        let other_mod = ModuleSource::internal(symbol!("other"));
         vm.eval_str_in(other_mod.clone(), "(define (boom) (/ 1 0))")
             .unwrap();
         let boom = vm.module(&other_mod).unwrap().get(symbol!("boom")).unwrap();
-        vm.module_or_init(&ModuleId::USER)
+        vm.heap
+            .modules
+            .get_or_create(&ModuleSource::USER)
             .insert(symbol!("boom"), boom);
 
         let err = vm
@@ -2154,7 +2167,7 @@ mod tests {
         assert_vm_err!(
             vm.eval_str("(set! missing 1)"),
             VmErrorKind::SymbolNotFound {
-                module: ModuleId::USER,
+                module: ModuleSource::USER,
                 name: symbol!("missing"),
             }
         );
@@ -2166,7 +2179,7 @@ mod tests {
         assert_vm_err!(
             vm.eval_str("(set! x 1) (define x 2)"),
             VmErrorKind::SymbolNotFound {
-                module: ModuleId::USER,
+                module: ModuleSource::USER,
                 name: symbol!("x"),
             }
         );
@@ -2178,7 +2191,7 @@ mod tests {
         assert_vm_err!(
             vm.eval_str("(set! + 1)"),
             VmErrorKind::SymbolNotFound {
-                module: ModuleId::USER,
+                module: ModuleSource::USER,
                 name: symbol!("+"),
             }
         );
@@ -2188,13 +2201,16 @@ mod tests {
     #[test]
     fn set_inside_function_mutates_defining_module_not_caller_module() {
         let mut vm = Vm::new();
-        let mod_a = ModuleId::internal(symbol!("mod_a"));
+        let mod_a = ModuleSource::internal(symbol!("mod_a"));
         vm.eval_str_in(mod_a.clone(), "(define x 1)").unwrap();
         let set_x = vm
             .eval_str_in(mod_a.clone(), "(lambda (v) (set! x v))")
             .unwrap();
         let set_x_sym = vm.heap_mut().symbols.intern("set-x");
-        vm.module_or_init(&ModuleId::USER).insert(set_x_sym, set_x);
+        vm.heap
+            .modules
+            .get_or_create(&ModuleSource::USER)
+            .insert(set_x_sym, set_x);
 
         assert_eq!(
             vm.eval_str("(define x 100) (set-x 42) x"),
@@ -2364,7 +2380,9 @@ mod tests {
     #[test]
     fn global_bound_to_undefined_can_be_looked_up() {
         let mut vm = Vm::new();
-        vm.module_or_init(&ModuleId::USER)
+        vm.heap
+            .modules
+            .get_or_create(&ModuleSource::USER)
             .insert(symbol!("x"), Val::Undefined);
         assert_eq!(vm.eval_str("x"), Ok(Val::Undefined));
     }
@@ -2372,7 +2390,9 @@ mod tests {
     #[test]
     fn global_bound_to_undefined_can_be_mutated_with_set() {
         let mut vm = Vm::new();
-        vm.module_or_init(&ModuleId::USER)
+        vm.heap
+            .modules
+            .get_or_create(&ModuleSource::USER)
             .insert(symbol!("x"), Val::Undefined);
         assert_eq!(vm.eval_str("(set! x 42) x"), Ok(Val::Int(42)));
     }
@@ -2381,7 +2401,9 @@ mod tests {
     fn global_bound_to_undefined_is_visible_in_meta_bindings_and_docstring() {
         let mut vm = Vm::new();
         vm.eval_str("(import meta)").unwrap();
-        vm.module_or_init(&ModuleId::USER)
+        vm.heap
+            .modules
+            .get_or_create(&ModuleSource::USER)
             .insert(symbol!("x"), Val::Undefined);
         let bindings = vm.eval_str("(meta.bindings 'user)").unwrap();
         assert_eq!(bindings.formatted(vm.heap()).to_string(), "(x)");
@@ -2395,7 +2417,7 @@ mod tests {
         assert_vm_err!(
             vm.eval_str("(define a b) (define b 1)"),
             VmErrorKind::SymbolNotFound {
-                module: ModuleId::USER,
+                module: ModuleSource::USER,
                 name: symbol!("b"),
             }
         );
@@ -2407,7 +2429,7 @@ mod tests {
         assert_vm_err!(
             vm.eval_str("(set! + 1)"),
             VmErrorKind::SymbolNotFound {
-                module: ModuleId::USER,
+                module: ModuleSource::USER,
                 name: symbol!("+"),
             }
         );
@@ -2430,7 +2452,7 @@ mod tests {
                 Instruction::Return,
             ],
             vec![
-                Instruction::Lookup(ModuleId::USER, oob),
+                Instruction::Lookup(ModuleSource::USER, oob),
                 Instruction::Return,
             ],
         ];
@@ -2440,7 +2462,7 @@ mod tests {
                     .bytecode_functions
                     .insert(
                         BytecodeFunctionBuilder {
-                            module: ModuleId::USER,
+                            module: ModuleSource::USER,
                             instructions,
                             ..Default::default()
                         }

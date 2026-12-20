@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
-    Handle, Heap, ModuleId, Slab, Slot,
+    Handle, Heap, ModuleSource, Slab, Slot,
     error::VmErrorKind,
     upvalue::{Upvalue, UpvalueSource},
     val::{Symbol, Val},
@@ -57,7 +57,7 @@ impl PartialEq for NativeFunction {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct BytecodeFunction {
-    module: ModuleId,
+    module: ModuleSource,
     name: Option<Symbol>,
     parameters: Vec<Symbol>,
     locals_count: usize,
@@ -66,7 +66,7 @@ pub struct BytecodeFunction {
 }
 
 impl BytecodeFunction {
-    pub fn module(&self) -> &ModuleId {
+    pub fn module(&self) -> &ModuleSource {
         &self.module
     }
 
@@ -155,7 +155,7 @@ impl PartialEq for ClosureFunction {
 }
 
 pub struct BytecodeFunctionBuilder {
-    pub module: ModuleId,
+    pub module: ModuleSource,
     pub name: Option<Symbol>,
     pub parameters: Vec<Symbol>,
     pub locals_count: usize,
@@ -166,7 +166,7 @@ pub struct BytecodeFunctionBuilder {
 impl Default for BytecodeFunctionBuilder {
     fn default() -> Self {
         Self {
-            module: ModuleId::USER,
+            module: ModuleSource::USER,
             name: None,
             parameters: Vec::new(),
             locals_count: 0,
@@ -195,7 +195,7 @@ pub enum Instruction {
     Define(Slot),
     Set(Slot),
     SetLocal(usize),
-    Lookup(ModuleId, Slot),
+    Lookup(ModuleSource, Slot),
     LookupLocal(usize),
     LookupUpvalue(usize),
     SetUpvalue(usize),
@@ -206,8 +206,8 @@ pub enum Instruction {
     JumpIfFalseOrPop(usize),
     JumpIfTrueOrPop(usize),
     MakeClosure(Handle<BytecodeFunction>),
-    MarkLoaded(ModuleId),
-    EnsureLoaded(ModuleId),
+    MarkLoaded(ModuleSource),
+    EnsureLoaded(ModuleSource),
     Return,
 }
 

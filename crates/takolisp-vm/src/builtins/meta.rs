@@ -3,7 +3,7 @@ use std::path::Path;
 use smol_str::SmolStr;
 
 use crate::{
-    Heap, Module, ModuleId, Slab,
+    Heap, Module, ModuleSource, Slab,
     builtins::{exact_args, register_module},
     error::VmErrorKind,
     val::{Symbol, Val, function::NativeFunction},
@@ -28,14 +28,14 @@ pub static BINDINGS_FN: NativeFunction = NativeFunction::new(
 pub(crate) const BUILTINS: &[&NativeFunction] = &[&DOCSTRING_FN, &MODULES_FN, &BINDINGS_FN];
 
 pub fn register(heap: &mut Heap) -> Module {
-    register_module(ModuleId::META, BUILTINS, heap)
+    register_module(ModuleSource::META, BUILTINS, heap)
 }
 
-fn val_to_module_id(val: &Val, strings: &Slab<SmolStr>) -> Result<ModuleId, VmErrorKind> {
+fn val_to_module_source(val: &Val, strings: &Slab<SmolStr>) -> Result<ModuleSource, VmErrorKind> {
     match val {
-        Val::Symbol(sym) => Ok(ModuleId::Internal(*sym)),
-        Val::EmptyString => Ok(ModuleId::file("")),
-        Val::String(handle) => Ok(ModuleId::file(strings.get(*handle)?.as_str())),
+        Val::Symbol(sym) => Ok(ModuleSource::Internal(*sym)),
+        Val::EmptyString => Ok(ModuleSource::file("")),
+        Val::String(handle) => Ok(ModuleSource::file(strings.get(*handle)?.as_str())),
         _ => Err(VmErrorKind::InvalidType {
             expected: "symbol or string",
             actual: *val,
@@ -64,15 +64,15 @@ fn docstring_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
         [] => return Err(VmErrorKind::MissingArgument),
         [val] => function_docstring(heap, val)?,
         [module_val, name_val] => {
-            let module_id = val_to_module_id(module_val, &heap.strings)?;
+            let module_source = val_to_module_source(module_val, &heap.strings)?;
             let name = name_val.try_as_symbol()?;
             let module = heap
                 .modules
-                .get(&module_id)
+                .get(&module_source)
                 .filter(|module| module.is_loaded())
-                .ok_or_else(|| VmErrorKind::ModuleNotFound(module_id.clone()))?;
+                .ok_or_else(|| VmErrorKind::ModuleNotFound(module_source.clone()))?;
             let val = module.get(name).ok_or(VmErrorKind::SymbolNotFound {
-                module: module_id,
+                module: module_source,
                 name,
             })?;
             function_docstring(heap, &val)?
@@ -86,14 +86,14 @@ fn modules_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [] = exact_args::<0>(args)?;
     let mut internal_modules = Vec::new();
     let mut file_modules: Vec<&Path> = Vec::new();
-    for (id, module) in &heap.modules {
+    for (source, module) in heap.modules.iter() {
         if !module.is_loaded() {
             continue;
         }
-        match id {
-            ModuleId::Internal(sym) => internal_modules.push(*sym),
-            // TODO: Refactor ModuleId to avoid exposing raw normalized path strings.
-            ModuleId::File(path) => file_modules.push(path.as_path()),
+        match source {
+            ModuleSource::Internal(sym) => internal_modules.push(*sym),
+            // TODO: Refactor ModuleSource to avoid exposing raw normalized path strings.
+            ModuleSource::File(path) => file_modules.push(path.as_path()),
         }
     }
     internal_modules.sort_by(|a, b| heap.symbols.resolve(a).cmp(&heap.symbols.resolve(b)));
@@ -112,12 +112,12 @@ fn modules_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
 
 fn bindings_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [module_val] = exact_args::<1>(args)?;
-    let module_id = val_to_module_id(module_val, &heap.strings)?;
+    let module_source = val_to_module_source(module_val, &heap.strings)?;
     let module = heap
         .modules
-        .get(&module_id)
+        .get(&module_source)
         .filter(|module| module.is_loaded())
-        .ok_or(VmErrorKind::ModuleNotFound(module_id))?;
+        .ok_or(VmErrorKind::ModuleNotFound(module_source))?;
     let mut symbols: Vec<Symbol> = module.bindings().map(|(sym, _)| sym).collect();
     symbols.sort_by(|a, b| heap.symbols.resolve(a).cmp(&heap.symbols.resolve(b)));
     Ok(Val::list(
@@ -249,9 +249,9 @@ mod tests {
         std::fs::write(&path_b, "(define b 2)").unwrap();
 
         let mut vm = Vm::new();
-        vm.eval_str_in(ModuleId::internal(symbol!("zeta")), "(define z 1)")
+        vm.eval_str_in(ModuleSource::internal(symbol!("zeta")), "(define z 1)")
             .unwrap();
-        vm.eval_str_in(ModuleId::internal(symbol!("alpha")), "(define a 1)")
+        vm.eval_str_in(ModuleSource::internal(symbol!("alpha")), "(define a 1)")
             .unwrap();
 
         let escaped_a = escape_path(&path_a);
@@ -375,11 +375,11 @@ mod tests {
         vm.eval_str("(import meta)").unwrap();
         assert_vm_err!(
             vm.eval_str("(meta.bindings 'missing)"),
-            VmErrorKind::ModuleNotFound(ModuleId::internal(symbol!("missing")))
+            VmErrorKind::ModuleNotFound(ModuleSource::internal(symbol!("missing")))
         );
         assert_vm_err!(
             vm.eval_str(r#"(meta.bindings "missing.tl")"#),
-            VmErrorKind::ModuleNotFound(ModuleId::file("missing.tl"))
+            VmErrorKind::ModuleNotFound(ModuleSource::file("missing.tl"))
         );
     }
 
@@ -409,7 +409,9 @@ mod tests {
         static EMPTY_DOC_FN: NativeFunction = NativeFunction::new("undocumented", undocumented, "");
 
         let mut vm = Vm::new();
-        vm.module_or_init(&ModuleId::USER)
+        vm.heap
+            .modules
+            .get_or_create(&ModuleSource::USER)
             .insert(symbol!("empty"), Val::NativeFunction(&EMPTY_DOC_FN));
         vm.eval_str("(import meta)").unwrap();
 
@@ -557,7 +559,7 @@ mod tests {
         assert_vm_err!(
             vm.eval_str("(meta.docstring 'user '+)"),
             VmErrorKind::SymbolNotFound {
-                module: ModuleId::USER,
+                module: ModuleSource::USER,
                 name: symbol!("+"),
             }
         );
@@ -579,7 +581,7 @@ mod tests {
         assert_vm_err!(
             vm.eval_str("(meta.docstring 'user 'missing)"),
             VmErrorKind::SymbolNotFound {
-                module: ModuleId::USER,
+                module: ModuleSource::USER,
                 name: symbol!("missing"),
             }
         );
@@ -588,7 +590,7 @@ mod tests {
         assert_vm_err!(
             vm.eval_str("(meta.docstring 'user 'uninit)"),
             VmErrorKind::SymbolNotFound {
-                module: ModuleId::USER,
+                module: ModuleSource::USER,
                 name: symbol!("uninit"),
             }
         );
@@ -600,11 +602,11 @@ mod tests {
         vm.eval_str("(import meta)").unwrap();
         assert_vm_err!(
             vm.eval_str("(meta.docstring 'missing 'x)"),
-            VmErrorKind::ModuleNotFound(ModuleId::internal(symbol!("missing")))
+            VmErrorKind::ModuleNotFound(ModuleSource::internal(symbol!("missing")))
         );
         assert_vm_err!(
             vm.eval_str(r#"(meta.docstring "missing.tl" 'x)"#),
-            VmErrorKind::ModuleNotFound(ModuleId::file("missing.tl"))
+            VmErrorKind::ModuleNotFound(ModuleSource::file("missing.tl"))
         );
     }
 
@@ -631,7 +633,7 @@ mod tests {
     #[test]
     fn modules_excludes_unloaded_file_module() {
         let mut vm = Vm::new();
-        vm.eval_str_in(ModuleId::file("lib/unloaded.tl"), "(define x 1)")
+        vm.eval_str_in(ModuleSource::file("lib/unloaded.tl"), "(define x 1)")
             .unwrap();
         let mods = vm.eval_str("(import meta) (meta.modules)").unwrap();
         assert_eq!(
@@ -676,7 +678,7 @@ mod tests {
         assert_vm_err!(import_res, matches VmErrorKind::ModuleLoadError { .. });
         assert_vm_err!(
             bindings_res,
-            VmErrorKind::ModuleNotFound(ModuleId::file(&path))
+            VmErrorKind::ModuleNotFound(ModuleSource::file(&path))
         );
     }
 
@@ -698,7 +700,7 @@ mod tests {
         assert_vm_err!(import_res, matches VmErrorKind::ModuleLoadError { .. });
         assert_vm_err!(
             docstring_res,
-            VmErrorKind::ModuleNotFound(ModuleId::file(&path))
+            VmErrorKind::ModuleNotFound(ModuleSource::file(&path))
         );
     }
 
@@ -747,7 +749,7 @@ mod tests {
             res,
             VmErrorKind::ModuleLoadError {
                 path: path.clone(),
-                error: Box::new(VmErrorKind::ModuleNotFound(ModuleId::file(&path))),
+                error: Box::new(VmErrorKind::ModuleNotFound(ModuleSource::file(&path))),
             }
         );
     }
@@ -772,7 +774,7 @@ mod tests {
             res,
             VmErrorKind::ModuleLoadError {
                 path: path.clone(),
-                error: Box::new(VmErrorKind::ModuleNotFound(ModuleId::file(&path))),
+                error: Box::new(VmErrorKind::ModuleNotFound(ModuleSource::file(&path))),
             }
         );
     }
@@ -803,9 +805,13 @@ mod tests {
             .unwrap();
 
         let mut vm = Vm::new();
-        vm.module_or_init(&ModuleId::USER)
+        vm.heap
+            .modules
+            .get_or_create(&ModuleSource::USER)
             .insert(symbol!("bad-fn"), Val::BytecodeFunction(bytecode_handle));
-        vm.module_or_init(&ModuleId::USER)
+        vm.heap
+            .modules
+            .get_or_create(&ModuleSource::USER)
             .insert(symbol!("bad-cls"), Val::ClosureFunction(closure_handle));
         vm.eval_str("(import meta)").unwrap();
 
@@ -827,7 +833,9 @@ mod tests {
                 })
                 .unwrap(),
         );
-        vm.module_or_init(&ModuleId::USER)
+        vm.heap
+            .modules
+            .get_or_create(&ModuleSource::USER)
             .insert(symbol!("bad-in"), dangling_closure);
         assert_vm_err!(
             vm.eval_str("(meta.docstring 'user 'bad-in)"),

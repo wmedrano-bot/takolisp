@@ -1,7 +1,7 @@
 use smol_str::SmolStr;
 
 use crate::{
-    Heap, Module, ModuleId,
+    Heap, Module, ModuleSource,
     builtins::{collection::try_for_each_list_elem, exact_args, register_module},
     error::VmErrorKind,
     val::{Val, function::NativeFunction},
@@ -48,7 +48,7 @@ pub(crate) const BUILTINS: &[&NativeFunction] = &[
 ];
 
 pub fn register(heap: &mut Heap) -> Module {
-    register_module(ModuleId::STR, BUILTINS, heap)
+    register_module(ModuleSource::STR, BUILTINS, heap)
 }
 
 fn checked_slice_bound(index: i64, len: usize) -> Result<usize, VmErrorKind> {

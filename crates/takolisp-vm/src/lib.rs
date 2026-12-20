@@ -12,7 +12,7 @@ pub mod error;
 pub mod gc;
 /// Managed heap storage for VM objects.
 pub mod heap;
-/// Module identity and global symbol storage.
+/// Module sources and global symbol storage.
 pub mod module;
 /// Parse text into datastructures.
 pub mod reader;
@@ -27,5 +27,5 @@ pub mod vm;
 
 pub use collections::{Handle, InvalidHandle, Slab, SlabOverflow};
 pub use heap::Heap;
-pub use module::{Module, ModuleId, Slot};
+pub use module::{Module, ModuleSource, Slot};
 pub use vm::Vm;

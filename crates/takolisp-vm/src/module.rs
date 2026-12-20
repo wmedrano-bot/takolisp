@@ -5,15 +5,15 @@ use std::{
 
 use crate::val::{Symbol, SymbolTable, Val};
 
-// TODO: Refactor `ModuleId` to avoid exposing raw normalized filesystem paths
+// TODO: Refactor `ModuleSource` to avoid exposing raw normalized filesystem paths
 // (for example, to runtime introspection APIs such as `meta.modules`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum ModuleId {
+pub enum ModuleSource {
     Internal(Symbol),
     File(PathBuf),
 }
 
-impl ModuleId {
+impl ModuleSource {
     pub(crate) fn fmt_with(
         &self,
         f: &mut std::fmt::Formatter<'_>,
@@ -29,13 +29,13 @@ impl ModuleId {
     }
 }
 
-impl std::fmt::Display for ModuleId {
+impl std::fmt::Display for ModuleSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.fmt_with(f, None)
     }
 }
 
-impl ModuleId {
+impl ModuleSource {
     pub const FS: Self = Self::Internal(Symbol::FS);
     pub const GLOBAL: Self = Self::Internal(Symbol::GLOBAL);
     pub const META: Self = Self::Internal(Symbol::META);
@@ -97,21 +97,21 @@ impl Slot {
 
 #[derive(Clone, Debug)]
 pub struct Module {
-    id: ModuleId,
+    source: ModuleSource,
     load_state: LoadState,
     symbols: HashMap<Symbol, Slot>,
     slots: Vec<Option<Val>>,
-    imports: HashMap<Symbol, ModuleId>,
+    imports: HashMap<Symbol, ModuleSource>,
 }
 
 impl Module {
-    pub fn new(id: ModuleId) -> Self {
-        let load_state = match id {
-            ModuleId::Internal(_) => LoadState::Loaded,
-            ModuleId::File(_) => LoadState::Unloaded,
+    pub fn new(source: ModuleSource) -> Self {
+        let load_state = match source {
+            ModuleSource::Internal(_) => LoadState::Loaded,
+            ModuleSource::File(_) => LoadState::Unloaded,
         };
         Self {
-            id,
+            source,
             load_state,
             symbols: HashMap::new(),
             slots: Vec::new(),
@@ -119,8 +119,11 @@ impl Module {
         }
     }
 
-    pub fn with_values(id: ModuleId, values: impl IntoIterator<Item = (Symbol, Val)>) -> Self {
-        let mut module = Self::new(id);
+    pub fn with_values(
+        source: ModuleSource,
+        values: impl IntoIterator<Item = (Symbol, Val)>,
+    ) -> Self {
+        let mut module = Self::new(source);
         for (sym, val) in values {
             module.insert(sym, val);
         }
@@ -128,15 +131,15 @@ impl Module {
     }
 
     pub fn internal(name: impl Into<Symbol>) -> Self {
-        Self::new(ModuleId::internal(name))
+        Self::new(ModuleSource::internal(name))
     }
 
     pub fn from_file(path: impl Into<PathBuf>) -> Self {
-        Self::new(ModuleId::file(path))
+        Self::new(ModuleSource::file(path))
     }
 
-    pub fn id(&self) -> &ModuleId {
-        &self.id
+    pub fn source(&self) -> &ModuleSource {
+        &self.source
     }
 
     pub fn load_state(&self) -> LoadState {
@@ -204,15 +207,15 @@ impl Module {
         self.slots[slot.0].replace(val)
     }
 
-    pub fn imports(&self) -> &HashMap<Symbol, ModuleId> {
+    pub fn imports(&self) -> &HashMap<Symbol, ModuleSource> {
         &self.imports
     }
 
-    pub fn get_import(&self, symbol: Symbol) -> Option<&ModuleId> {
+    pub fn get_import(&self, symbol: Symbol) -> Option<&ModuleSource> {
         self.imports.get(&symbol)
     }
 
-    pub fn import(&mut self, symbol: Symbol, module: ModuleId) -> Option<ModuleId> {
+    pub fn import(&mut self, symbol: Symbol, module: ModuleSource) -> Option<ModuleSource> {
         self.imports.insert(symbol, module)
     }
 
@@ -227,6 +230,43 @@ impl Module {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ModuleRegistry {
+    source_to_module: HashMap<ModuleSource, Module>,
+}
+
+impl ModuleRegistry {
+    pub fn get(&self, source: &ModuleSource) -> Option<&Module> {
+        self.source_to_module.get(source)
+    }
+
+    pub fn get_mut(&mut self, source: &ModuleSource) -> Option<&mut Module> {
+        self.source_to_module.get_mut(source)
+    }
+
+    pub fn get_or_create(&mut self, source: &ModuleSource) -> &mut Module {
+        if !self.source_to_module.contains_key(source) {
+            self.insert(Module::new(source.clone()));
+        }
+        self.source_to_module
+            .get_mut(source)
+            .expect("module must exist after insert")
+    }
+
+    pub fn insert(&mut self, module: Module) {
+        let module_source = module.source().clone();
+        self.source_to_module.insert(module_source, module);
+    }
+
+    pub fn remove(&mut self, module_source: &ModuleSource) {
+        self.source_to_module.remove(module_source);
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&ModuleSource, &Module)> {
+        self.source_to_module.iter()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,13 +274,13 @@ mod tests {
 
     #[test]
     fn missing_global_lookup_returns_none() {
-        let module = Module::new(ModuleId::USER);
+        let module = Module::new(ModuleSource::USER);
         assert_eq!(module.get(symbol!("x")), None);
     }
 
     #[test]
     fn inserting_global_stores_value_for_lookup() {
-        let mut module = Module::new(ModuleId::USER);
+        let mut module = Module::new(ModuleSource::USER);
         let x = symbol!("x");
         assert_eq!(module.insert(x, Val::Int(42)), None);
         assert_eq!(module.get(x), Some(Val::Int(42)));
@@ -248,7 +288,7 @@ mod tests {
 
     #[test]
     fn overwriting_global_returns_previous_value() {
-        let mut module = Module::new(ModuleId::USER);
+        let mut module = Module::new(ModuleSource::USER);
         let x = symbol!("x");
         module.insert(x, Val::Int(42));
         assert_eq!(module.insert(x, Val::Int(99)), Some(Val::Int(42)));
@@ -258,63 +298,66 @@ mod tests {
     #[test]
     fn module_created_with_values_contains_initial_globals() {
         let module = Module::with_values(
-            ModuleId::USER,
+            ModuleSource::USER,
             [(symbol!("x"), Val::Int(1)), (symbol!("y"), Val::Int(2))],
         );
-        assert_eq!(module.id(), &ModuleId::USER);
+        assert_eq!(module.source(), &ModuleSource::USER);
         assert_eq!(module.load_state(), LoadState::Loaded);
         assert_eq!(module.get(symbol!("x")), Some(Val::Int(1)));
         assert_eq!(module.get(symbol!("y")), Some(Val::Int(2)));
     }
 
     #[test]
-    fn internal_module_records_internal_module_id() {
-        let user_mod = Module::new(ModuleId::USER);
-        assert_eq!(user_mod.id(), &ModuleId::internal(symbol!("user")));
+    fn internal_module_records_internal_module_source() {
+        let user_mod = Module::new(ModuleSource::USER);
+        assert_eq!(user_mod.source(), &ModuleSource::internal(symbol!("user")));
 
         let core = symbol!("core");
         let core_mod = Module::internal(core);
-        assert_eq!(core_mod.id(), &ModuleId::Internal(core));
+        assert_eq!(core_mod.source(), &ModuleSource::Internal(core));
     }
 
     #[test]
-    fn file_module_records_file_module_id() {
+    fn file_module_records_file_module_source() {
         let file_mod = Module::from_file("examples/hello.tl");
         assert_eq!(
-            file_mod.id(),
-            &ModuleId::File(PathBuf::from("examples/hello.tl"))
+            file_mod.source(),
+            &ModuleSource::File(PathBuf::from("examples/hello.tl"))
         );
     }
 
     #[test]
-    fn file_module_id_normalizes_relative_and_redundant_paths() {
+    fn file_module_source_normalizes_relative_and_redundant_paths() {
         assert_eq!(
-            ModuleId::file("./examples/./sub/../hello.tl"),
-            ModuleId::file("examples/hello.tl")
+            ModuleSource::file("./examples/./sub/../hello.tl"),
+            ModuleSource::file("examples/hello.tl")
         );
         assert_eq!(
-            ModuleId::file("../shared/math.tl"),
-            ModuleId::File(PathBuf::from("../shared/math.tl"))
+            ModuleSource::file("../shared/math.tl"),
+            ModuleSource::File(PathBuf::from("../shared/math.tl"))
         );
         assert_eq!(
-            ModuleId::file("/a/b/../c/../../d.tl"),
-            ModuleId::File(PathBuf::from("/d.tl"))
+            ModuleSource::file("/a/b/../c/../../d.tl"),
+            ModuleSource::File(PathBuf::from("/d.tl"))
         );
-        assert_eq!(ModuleId::file("a/.."), ModuleId::File(PathBuf::from(".")));
+        assert_eq!(
+            ModuleSource::file("a/.."),
+            ModuleSource::File(PathBuf::from("."))
+        );
     }
 
     #[test]
     fn new_module_has_no_imports() {
-        let module = Module::new(ModuleId::USER);
+        let module = Module::new(ModuleSource::USER);
         assert!(module.imports().is_empty());
         assert_eq!(module.get_import(symbol!("math")), None);
     }
 
     #[test]
-    fn importing_alias_stores_module_id_for_lookup() {
-        let mut module = Module::new(ModuleId::USER);
+    fn importing_alias_stores_module_source_for_lookup() {
+        let mut module = Module::new(ModuleSource::USER);
         let math = symbol!("math");
-        let math_mod = ModuleId::internal(math);
+        let math_mod = ModuleSource::internal(math);
 
         assert_eq!(module.import(math, math_mod.clone()), None);
         assert_eq!(module.get_import(math), Some(&math_mod));
@@ -322,11 +365,11 @@ mod tests {
     }
 
     #[test]
-    fn overwriting_import_alias_returns_previous_module_id() {
-        let mut module = Module::new(ModuleId::USER);
+    fn overwriting_import_alias_returns_previous_module_source() {
+        let mut module = Module::new(ModuleSource::USER);
         let math = symbol!("math");
-        let math_mod = ModuleId::internal(math);
-        let file_math_mod = ModuleId::file("lib/math.tl");
+        let math_mod = ModuleSource::internal(math);
+        let file_math_mod = ModuleSource::file("lib/math.tl");
 
         module.import(math, math_mod.clone());
         assert_eq!(module.import(math, file_math_mod.clone()), Some(math_mod));
@@ -335,7 +378,7 @@ mod tests {
 
     #[test]
     fn internal_module_starts_in_loaded_state() {
-        let user_mod = Module::new(ModuleId::USER);
+        let user_mod = Module::new(ModuleSource::USER);
         assert_eq!(user_mod.load_state(), LoadState::Loaded);
         assert!(user_mod.is_loaded());
 
@@ -370,7 +413,7 @@ mod tests {
 
     #[test]
     fn bindings_yields_only_defined_globals() {
-        let mut module = Module::new(ModuleId::USER);
+        let mut module = Module::new(ModuleSource::USER);
         let a = symbol!("a");
         let b = symbol!("b");
         let c = symbol!("c");
@@ -390,7 +433,7 @@ mod tests {
 
     #[test]
     fn declared_symbol_is_declared_but_uninitialized() {
-        let mut module = Module::new(ModuleId::USER);
+        let mut module = Module::new(ModuleSource::USER);
         let x = symbol!("x");
         module.declare(x);
 
@@ -401,7 +444,7 @@ mod tests {
 
     #[test]
     fn declaring_existing_symbol_preserves_its_value() {
-        let mut module = Module::new(ModuleId::USER);
+        let mut module = Module::new(ModuleSource::USER);
         let x = symbol!("x");
         module.insert(x, Val::Int(42));
         module.declare(x);
@@ -412,7 +455,7 @@ mod tests {
 
     #[test]
     fn inserting_into_declared_slot_returns_none_and_defines_value() {
-        let mut module = Module::new(ModuleId::USER);
+        let mut module = Module::new(ModuleSource::USER);
         let x = symbol!("x");
         module.declare(x);
 
@@ -422,7 +465,7 @@ mod tests {
 
     #[test]
     fn declare_assigns_stable_slot_and_maps_symbol_bidirectionally() {
-        let mut module = Module::new(ModuleId::USER);
+        let mut module = Module::new(ModuleSource::USER);
         let x = symbol!("x");
         let y = symbol!("y");
 
@@ -441,7 +484,7 @@ mod tests {
 
     #[test]
     fn slot_accessors_read_write_and_define_values_by_slot() {
-        let mut module = Module::new(ModuleId::USER);
+        let mut module = Module::new(ModuleSource::USER);
         let x = symbol!("x");
         let slot = module.declare(x);
 
@@ -458,7 +501,7 @@ mod tests {
 
     #[test]
     fn out_of_bounds_slot_accessors_return_none_or_false() {
-        let mut module = Module::new(ModuleId::USER);
+        let mut module = Module::new(ModuleSource::USER);
         let oob = Slot::new(42);
 
         assert_eq!(module.get_slot(oob), None);
@@ -469,7 +512,7 @@ mod tests {
     #[test]
     fn with_values_with_duplicate_symbol_reuses_same_slot() {
         let x = symbol!("x");
-        let module = Module::with_values(ModuleId::USER, [(x, Val::Int(1)), (x, Val::Int(2))]);
+        let module = Module::with_values(ModuleSource::USER, [(x, Val::Int(1)), (x, Val::Int(2))]);
 
         let slot = module.slot(x).unwrap();
         assert_eq!(slot.index(), 0);

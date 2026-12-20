@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use crate::{
-    Heap, Module, ModuleId, SlabOverflow,
+    Heap, ModuleSource, SlabOverflow,
     ast::{Ast, AstKind},
     upvalue::UpvalueSource,
     val::{
@@ -20,17 +20,17 @@ pub struct Capture {
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub enum CompilerError {
-    ModuleNotFound(ModuleId),
+    ModuleNotFound(ModuleSource),
     ImportNotFound {
-        module: ModuleId,
+        module: ModuleSource,
         alias: Symbol,
     },
     DefineNotAtTopLevel,
     ImportNotAtTopLevel,
     ImportAliasConflict {
         alias: Symbol,
-        existing: ModuleId,
-        new: ModuleId,
+        existing: ModuleSource,
+        new: ModuleSource,
     },
     HeapOverflow,
     NotImplemented(&'static str),
@@ -101,7 +101,7 @@ impl FunctionScope {
         None
     }
 
-    fn into_bytecode(self, module: ModuleId, name: Option<Symbol>) -> BytecodeFunction {
+    fn into_bytecode(self, module: ModuleSource, name: Option<Symbol>) -> BytecodeFunction {
         let captures = self
             .captures
             .into_iter()
@@ -120,26 +120,28 @@ impl FunctionScope {
 }
 
 pub struct Compiler<'a> {
-    module: ModuleId,
+    module_source: ModuleSource,
     heap: &'a mut Heap,
     scopes: Vec<FunctionScope>,
     declared_symbols: HashSet<Symbol>,
 }
 
 impl<'a> Compiler<'a> {
-    pub fn new(module: ModuleId, heap: &'a mut Heap, parameters: Vec<Symbol>) -> Compiler<'a> {
-        heap.modules
-            .entry(module.clone())
-            .or_insert_with(|| Module::new(module.clone()));
+    pub fn new(
+        module_source: ModuleSource,
+        heap: &'a mut Heap,
+        parameters: Vec<Symbol>,
+    ) -> Compiler<'a> {
+        heap.modules.get_or_create(&module_source);
         Compiler {
-            module,
+            module_source,
             heap,
             scopes: vec![FunctionScope::new(parameters)],
             declared_symbols: HashSet::new(),
         }
     }
 
-    pub fn for_module(module: ModuleId, heap: &'a mut Heap) -> Compiler<'a> {
+    pub fn for_module(module: ModuleSource, heap: &'a mut Heap) -> Compiler<'a> {
         Self::new(module, heap, Vec::new())
     }
 
@@ -159,7 +161,7 @@ impl<'a> Compiler<'a> {
         self.scopes
             .pop()
             .expect("compiler always has at least one scope")
-            .into_bytecode(self.module, None)
+            .into_bytecode(self.module_source, None)
     }
 
     fn compile_root(&mut self, ast: &Ast, tail_call: bool) -> Result<(), CompilerError> {
@@ -174,14 +176,14 @@ impl<'a> Compiler<'a> {
     }
 
     pub fn compile_module(mut self, ast: &Ast) -> Result<BytecodeFunction, CompilerError> {
-        match &self.module {
-            ModuleId::File(_) => {
+        match &self.module_source {
+            ModuleSource::File(_) => {
                 self.compile_root(ast, false)?;
-                self.push(Instruction::MarkLoaded(self.module.clone()));
+                self.push(Instruction::MarkLoaded(self.module_source.clone()));
                 self.push(Instruction::Return);
                 Ok(self.into_bytecode())
             }
-            ModuleId::Internal(_) => self.compile(ast),
+            ModuleSource::Internal(_) => self.compile(ast),
         }
     }
 
@@ -197,8 +199,8 @@ impl<'a> Compiler<'a> {
                 let current_module = self
                     .heap
                     .modules
-                    .get_mut(&self.module)
-                    .ok_or_else(|| CompilerError::ModuleNotFound(self.module.clone()))?;
+                    .get_mut(&self.module_source)
+                    .ok_or_else(|| CompilerError::ModuleNotFound(self.module_source.clone()))?;
                 current_module.declare(*name);
                 self.declared_symbols.insert(*name);
             }
@@ -209,18 +211,18 @@ impl<'a> Compiler<'a> {
                 if !is_top_level {
                     return Err(CompilerError::ImportNotAtTopLevel);
                 }
-                if !self.heap.modules.contains_key(&self.module) {
-                    return Err(CompilerError::ModuleNotFound(self.module.clone()));
+                if self.heap.modules.get(&self.module_source).is_none() {
+                    return Err(CompilerError::ModuleNotFound(self.module_source.clone()));
                 }
-                if matches!(module, ModuleId::Internal(_))
-                    && !self.heap.modules.contains_key(module)
+                if matches!(module, ModuleSource::Internal(_))
+                    && self.heap.modules.get(module).is_none()
                 {
                     return Err(CompilerError::ModuleNotFound(module.clone()));
                 }
                 let current_module = self
                     .heap
                     .modules
-                    .get_mut(&self.module)
+                    .get_mut(&self.module_source)
                     .expect("checked module exists");
                 match current_module.get_import(*alias) {
                     Some(existing) if existing == module => {}
@@ -349,8 +351,8 @@ impl<'a> Compiler<'a> {
                 let slot = self
                     .heap
                     .modules
-                    .get_mut(&self.module)
-                    .ok_or_else(|| CompilerError::ModuleNotFound(self.module.clone()))?
+                    .get_mut(&self.module_source)
+                    .ok_or_else(|| CompilerError::ModuleNotFound(self.module_source.clone()))?
                     .declare(*name);
                 self.push(Instruction::Define(slot));
             }
@@ -365,7 +367,7 @@ impl<'a> Compiler<'a> {
             } => self.compile_lambda(*name, parameters.clone(), body)?,
             AstKind::Let { bindings, body } => return self.compile_let(bindings, body, tail_call),
             AstKind::Import { module, .. } => {
-                if matches!(module, ModuleId::File(_)) {
+                if matches!(module, ModuleSource::File(_)) {
                     self.push(Instruction::EnsureLoaded(module.clone()));
                 }
                 self.compile_const(Val::Nil);
@@ -406,10 +408,10 @@ impl<'a> Compiler<'a> {
         let slot = self
             .heap
             .modules
-            .get_mut(&self.module)
+            .get_mut(&self.module_source)
             .ok_or_else(|| {
                 std::hint::cold_path();
-                CompilerError::ModuleNotFound(self.module.clone())
+                CompilerError::ModuleNotFound(self.module_source.clone())
             })?
             .declare(name);
         self.push(Instruction::Set(slot));
@@ -426,19 +428,18 @@ impl<'a> Compiler<'a> {
             let current_module = self
                 .heap
                 .modules
-                .get(&self.module)
-                .ok_or_else(|| CompilerError::ModuleNotFound(self.module.clone()))?;
+                .get(&self.module_source)
+                .ok_or_else(|| CompilerError::ModuleNotFound(self.module_source.clone()))?;
             let target_module = current_module.get_import(alias).cloned().ok_or_else(|| {
                 CompilerError::ImportNotFound {
-                    module: self.module.clone(),
+                    module: self.module_source.clone(),
                     alias,
                 }
             })?;
             let slot = self
                 .heap
                 .modules
-                .entry(target_module.clone())
-                .or_insert_with(|| Module::new(target_module.clone()))
+                .get_or_create(&target_module)
                 .declare(name);
             self.push(Instruction::Lookup(target_module, slot));
             return Ok(());
@@ -461,20 +462,20 @@ impl<'a> Compiler<'a> {
         let current_module = self
             .heap
             .modules
-            .get(&self.module)
-            .ok_or_else(|| CompilerError::ModuleNotFound(self.module.clone()))?;
+            .get(&self.module_source)
+            .ok_or_else(|| CompilerError::ModuleNotFound(self.module_source.clone()))?;
         let target_module =
             if current_module.get(name).is_some() || self.declared_symbols.contains(&name) {
-                self.module.clone()
+                self.module_source.clone()
             } else if self
                 .heap
                 .modules
-                .get(&ModuleId::GLOBAL)
+                .get(&ModuleSource::GLOBAL)
                 .is_some_and(|global| global.get(name).is_some())
             {
-                ModuleId::GLOBAL
+                ModuleSource::GLOBAL
             } else {
-                self.module.clone()
+                self.module_source.clone()
             };
         let slot = self
             .heap
@@ -686,7 +687,7 @@ impl<'a> Compiler<'a> {
         let scope = self.scopes.pop().expect("pushed lambda scope must exist");
         compile_result?;
 
-        let bytecode_function = scope.into_bytecode(self.module.clone(), name);
+        let bytecode_function = scope.into_bytecode(self.module_source.clone(), name);
         let has_captures = !bytecode_function.captures().is_empty();
         let handle = self.heap.bytecode_functions.insert(bytecode_function)?;
         if has_captures {
@@ -701,15 +702,19 @@ impl<'a> Compiler<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Heap, symbol};
+    use crate::{Heap, Module, symbol};
 
     #[test]
     fn lookup_parameter_emits_lookup_local() {
         let mut heap = Heap::default();
-        let ast = Ast::parse_in(ModuleId::USER, "b", &mut heap).unwrap();
-        let bytecode = Compiler::new(ModuleId::USER, &mut heap, vec![symbol!("a"), symbol!("b")])
-            .compile(&ast)
-            .unwrap();
+        let ast = Ast::parse_in(ModuleSource::USER, "b", &mut heap).unwrap();
+        let bytecode = Compiler::new(
+            ModuleSource::USER,
+            &mut heap,
+            vec![symbol!("a"), symbol!("b")],
+        )
+        .compile(&ast)
+        .unwrap();
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[Instruction::LookupLocal(1), Instruction::Return]
@@ -719,24 +724,27 @@ mod tests {
     #[test]
     fn lookup_defined_only_in_global_module_emits_global_lookup() {
         let mut heap = Heap::default();
-        heap.modules.insert(
-            ModuleId::GLOBAL,
-            Module::with_values(ModuleId::GLOBAL, [(symbol!("+"), Val::Int(0))]),
-        );
-        let ast = Ast::parse_in(ModuleId::USER, "+", &mut heap).unwrap();
-        let bytecode = Compiler::new(ModuleId::USER, &mut heap, vec![symbol!("a"), symbol!("b")])
-            .compile(&ast)
-            .unwrap();
+        heap.modules
+            .get_or_create(&ModuleSource::GLOBAL)
+            .insert(symbol!("+"), Val::Int(0));
+        let ast = Ast::parse_in(ModuleSource::USER, "+", &mut heap).unwrap();
+        let bytecode = Compiler::new(
+            ModuleSource::USER,
+            &mut heap,
+            vec![symbol!("a"), symbol!("b")],
+        )
+        .compile(&ast)
+        .unwrap();
         let slot = heap
             .modules
-            .get(&ModuleId::GLOBAL)
+            .get(&ModuleSource::GLOBAL)
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleId::GLOBAL, slot),
+                Instruction::Lookup(ModuleSource::GLOBAL, slot),
                 Instruction::Return
             ]
         );
@@ -745,28 +753,28 @@ mod tests {
     #[test]
     fn lookup_defined_in_local_and_global_module_emits_local_lookup() {
         let mut heap = Heap::default();
-        heap.modules.insert(
-            ModuleId::GLOBAL,
-            Module::with_values(ModuleId::GLOBAL, [(symbol!("+"), Val::Int(0))]),
-        );
-        heap.modules.insert(
-            ModuleId::USER,
-            Module::with_values(ModuleId::USER, [(symbol!("+"), Val::Int(1))]),
-        );
-        let ast = Ast::parse_in(ModuleId::USER, "+", &mut heap).unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        heap.modules.insert(Module::with_values(
+            ModuleSource::GLOBAL,
+            [(symbol!("+"), Val::Int(0))],
+        ));
+        heap.modules.insert(Module::with_values(
+            ModuleSource::USER,
+            [(symbol!("+"), Val::Int(1))],
+        ));
+        let ast = Ast::parse_in(ModuleSource::USER, "+", &mut heap).unwrap();
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&ast)
             .unwrap();
         let slot = heap
             .modules
-            .get(&ModuleId::USER)
+            .get(&ModuleSource::USER)
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleId::USER, slot),
+                Instruction::Lookup(ModuleSource::USER, slot),
                 Instruction::Return
             ]
         );
@@ -775,22 +783,25 @@ mod tests {
     #[test]
     fn lookup_undefined_symbol_emits_local_lookup() {
         let mut heap = Heap::default();
-        heap.modules
-            .insert(ModuleId::GLOBAL, Module::new(ModuleId::GLOBAL));
-        let ast = Ast::parse_in(ModuleId::USER, "x", &mut heap).unwrap();
-        let bytecode = Compiler::new(ModuleId::USER, &mut heap, vec![symbol!("a"), symbol!("b")])
-            .compile(&ast)
-            .unwrap();
+        heap.modules.insert(Module::new(ModuleSource::GLOBAL));
+        let ast = Ast::parse_in(ModuleSource::USER, "x", &mut heap).unwrap();
+        let bytecode = Compiler::new(
+            ModuleSource::USER,
+            &mut heap,
+            vec![symbol!("a"), symbol!("b")],
+        )
+        .compile(&ast)
+        .unwrap();
         let slot = heap
             .modules
-            .get(&ModuleId::USER)
+            .get(&ModuleSource::USER)
             .unwrap()
             .slot(symbol!("x"))
             .unwrap();
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleId::USER, slot),
+                Instruction::Lookup(ModuleSource::USER, slot),
                 Instruction::Return
             ]
         );
@@ -806,9 +817,9 @@ mod tests {
     #[test]
     fn duplicate_parameter_lookup_binds_to_innermost_local() {
         let mut heap = Heap::default();
-        let expr = Ast::parse_in(ModuleId::USER, "a", &mut heap).unwrap();
+        let expr = Ast::parse_in(ModuleSource::USER, "a", &mut heap).unwrap();
         let bytecode = Compiler::new(
-            ModuleId::USER,
+            ModuleSource::USER,
             &mut heap,
             vec![symbol!("a"), symbol!("b"), symbol!("a")],
         )
@@ -823,8 +834,8 @@ mod tests {
     #[test]
     fn constant_at_tail_emits_push_and_return() {
         let mut heap = Heap::default();
-        let expr = Ast::parse_in(ModuleId::USER, "42", &mut heap).unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let expr = Ast::parse_in(ModuleSource::USER, "42", &mut heap).unwrap();
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         assert_eq!(
@@ -836,8 +847,8 @@ mod tests {
     #[test]
     fn empty_begin_emits_nil_constant() {
         let mut heap = Heap::default();
-        let expr = Ast::parse_in(ModuleId::USER, "(begin)", &mut heap).unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let expr = Ast::parse_in(ModuleSource::USER, "(begin)", &mut heap).unwrap();
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         assert_eq!(
@@ -860,19 +871,19 @@ mod tests {
             ]))],
         });
         let mut heap = Heap::default();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         let plus = heap
             .modules
-            .get(&ModuleId::USER)
+            .get(&ModuleSource::USER)
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleId::USER, plus),
+                Instruction::Lookup(ModuleSource::USER, plus),
                 Instruction::PushConst(Val::Int(1)),
                 Instruction::PushConst(Val::Int(2)),
                 Instruction::Pop(2),
@@ -886,9 +897,9 @@ mod tests {
     #[test]
     fn empty_and_emits_true_constant() {
         let mut heap = Heap::default();
-        let empty = Ast::parse_in(ModuleId::USER, "(and)", &mut heap).unwrap();
+        let empty = Ast::parse_in(ModuleSource::USER, "(and)", &mut heap).unwrap();
         assert_eq!(
-            Compiler::for_module(ModuleId::USER, &mut heap)
+            Compiler::for_module(ModuleSource::USER, &mut heap)
                 .compile(&empty)
                 .unwrap()
                 .instructions()
@@ -900,9 +911,9 @@ mod tests {
     #[test]
     fn single_arg_and_compiles_inner_expression() {
         let mut heap = Heap::default();
-        let single = Ast::parse_in(ModuleId::USER, "(and 1)", &mut heap).unwrap();
+        let single = Ast::parse_in(ModuleSource::USER, "(and 1)", &mut heap).unwrap();
         assert_eq!(
-            Compiler::for_module(ModuleId::USER, &mut heap)
+            Compiler::for_module(ModuleSource::USER, &mut heap)
                 .compile(&single)
                 .unwrap()
                 .instructions()
@@ -914,9 +925,9 @@ mod tests {
     #[test]
     fn tail_and_emits_short_circuit_jumps() {
         let mut heap = Heap::default();
-        let tail = Ast::parse_in(ModuleId::USER, "(and 1 2 3)", &mut heap).unwrap();
+        let tail = Ast::parse_in(ModuleSource::USER, "(and 1 2 3)", &mut heap).unwrap();
         assert_eq!(
-            Compiler::for_module(ModuleId::USER, &mut heap)
+            Compiler::for_module(ModuleSource::USER, &mut heap)
                 .compile(&tail)
                 .unwrap()
                 .instructions()
@@ -935,20 +946,20 @@ mod tests {
     #[test]
     fn non_tail_and_emits_short_circuit_jumps() {
         let mut heap = Heap::default();
-        let non_tail = Ast::parse_in(ModuleId::USER, "(+ (and 1 2))", &mut heap).unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let non_tail = Ast::parse_in(ModuleSource::USER, "(+ (and 1 2))", &mut heap).unwrap();
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&non_tail)
             .unwrap();
         let plus = heap
             .modules
-            .get(&ModuleId::USER)
+            .get(&ModuleSource::USER)
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleId::USER, plus),
+                Instruction::Lookup(ModuleSource::USER, plus),
                 Instruction::PushConst(Val::Int(1)),
                 Instruction::JumpIfFalseOrPop(1),
                 Instruction::PushConst(Val::Int(2)),
@@ -961,9 +972,9 @@ mod tests {
     #[test]
     fn empty_or_emits_false_constant() {
         let mut heap = Heap::default();
-        let empty = Ast::parse_in(ModuleId::USER, "(or)", &mut heap).unwrap();
+        let empty = Ast::parse_in(ModuleSource::USER, "(or)", &mut heap).unwrap();
         assert_eq!(
-            Compiler::for_module(ModuleId::USER, &mut heap)
+            Compiler::for_module(ModuleSource::USER, &mut heap)
                 .compile(&empty)
                 .unwrap()
                 .instructions()
@@ -978,9 +989,9 @@ mod tests {
     #[test]
     fn single_arg_or_compiles_inner_expression() {
         let mut heap = Heap::default();
-        let single = Ast::parse_in(ModuleId::USER, "(or 1)", &mut heap).unwrap();
+        let single = Ast::parse_in(ModuleSource::USER, "(or 1)", &mut heap).unwrap();
         assert_eq!(
-            Compiler::for_module(ModuleId::USER, &mut heap)
+            Compiler::for_module(ModuleSource::USER, &mut heap)
                 .compile(&single)
                 .unwrap()
                 .instructions()
@@ -992,9 +1003,9 @@ mod tests {
     #[test]
     fn tail_or_emits_short_circuit_jumps() {
         let mut heap = Heap::default();
-        let tail = Ast::parse_in(ModuleId::USER, "(or #false 2 3)", &mut heap).unwrap();
+        let tail = Ast::parse_in(ModuleSource::USER, "(or #false 2 3)", &mut heap).unwrap();
         assert_eq!(
-            Compiler::for_module(ModuleId::USER, &mut heap)
+            Compiler::for_module(ModuleSource::USER, &mut heap)
                 .compile(&tail)
                 .unwrap()
                 .instructions()
@@ -1013,20 +1024,20 @@ mod tests {
     #[test]
     fn non_tail_or_emits_short_circuit_jumps() {
         let mut heap = Heap::default();
-        let non_tail = Ast::parse_in(ModuleId::USER, "(+ (or #false 2))", &mut heap).unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let non_tail = Ast::parse_in(ModuleSource::USER, "(+ (or #false 2))", &mut heap).unwrap();
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&non_tail)
             .unwrap();
         let plus = heap
             .modules
-            .get(&ModuleId::USER)
+            .get(&ModuleSource::USER)
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleId::USER, plus),
+                Instruction::Lookup(ModuleSource::USER, plus),
                 Instruction::PushConst(Val::Bool(false)),
                 Instruction::JumpIfTrueOrPop(1),
                 Instruction::PushConst(Val::Int(2)),
@@ -1039,8 +1050,8 @@ mod tests {
     #[test]
     fn if_without_else_defaults_else_branch_to_nil() {
         let mut heap = Heap::default();
-        let expr = Ast::parse_in(ModuleId::USER, "(if #true 1)", &mut heap).unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let expr = Ast::parse_in(ModuleSource::USER, "(if #true 1)", &mut heap).unwrap();
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         assert_eq!(
@@ -1059,8 +1070,8 @@ mod tests {
     #[test]
     fn tail_if_emits_return_in_both_branches_without_trailing_jump() {
         let mut heap = Heap::default();
-        let expr = Ast::parse_in(ModuleId::USER, "(if #true 1 2)", &mut heap).unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let expr = Ast::parse_in(ModuleSource::USER, "(if #true 1 2)", &mut heap).unwrap();
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         assert_eq!(
@@ -1079,20 +1090,20 @@ mod tests {
     #[test]
     fn non_tail_if_jumps_over_else_branch_after_then() {
         let mut heap = Heap::default();
-        let expr = Ast::parse_in(ModuleId::USER, "(+ (if #true 1 2))", &mut heap).unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let expr = Ast::parse_in(ModuleSource::USER, "(+ (if #true 1 2))", &mut heap).unwrap();
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         let plus = heap
             .modules
-            .get(&ModuleId::USER)
+            .get(&ModuleSource::USER)
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleId::USER, plus),
+                Instruction::Lookup(ModuleSource::USER, plus),
                 Instruction::PushConst(Val::Bool(true)),
                 Instruction::JumpIfNot(2),
                 Instruction::PushConst(Val::Int(1)),
@@ -1107,20 +1118,20 @@ mod tests {
     #[test]
     fn while_with_no_body_has_jumps() {
         let mut heap = Heap::default();
-        let expr = Ast::parse_in(ModuleId::USER, "(+ (while #true))", &mut heap).unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let expr = Ast::parse_in(ModuleSource::USER, "(+ (while #true))", &mut heap).unwrap();
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         let plus = heap
             .modules
-            .get(&ModuleId::USER)
+            .get(&ModuleSource::USER)
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleId::USER, plus),
+                Instruction::Lookup(ModuleSource::USER, plus),
                 Instruction::PushConst(Val::Bool(true)),
                 Instruction::JumpIfNot(1),
                 Instruction::Jump(-3),
@@ -1134,20 +1145,20 @@ mod tests {
     #[test]
     fn while_with_body_has_jumps() {
         let mut heap = Heap::default();
-        let expr = Ast::parse_in(ModuleId::USER, "(+ (while #true 1 2 3))", &mut heap).unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let expr = Ast::parse_in(ModuleSource::USER, "(+ (while #true 1 2 3))", &mut heap).unwrap();
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         let plus = heap
             .modules
-            .get(&ModuleId::USER)
+            .get(&ModuleSource::USER)
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleId::USER, plus),
+                Instruction::Lookup(ModuleSource::USER, plus),
                 Instruction::PushConst(Val::Bool(true)),
                 Instruction::JumpIfNot(5),
                 Instruction::PushConst(Val::Int(1)),
@@ -1165,20 +1176,20 @@ mod tests {
     #[test]
     fn call_emits_func_then_args_then_eval() {
         let mut heap = Heap::default();
-        let expr = Ast::parse_in(ModuleId::USER, "(+ 1 2)", &mut heap).unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let expr = Ast::parse_in(ModuleSource::USER, "(+ 1 2)", &mut heap).unwrap();
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         let plus = heap
             .modules
-            .get(&ModuleId::USER)
+            .get(&ModuleSource::USER)
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleId::USER, plus),
+                Instruction::Lookup(ModuleSource::USER, plus),
                 Instruction::PushConst(Val::Int(1)),
                 Instruction::PushConst(Val::Int(2)),
                 Instruction::Eval(2),
@@ -1190,8 +1201,8 @@ mod tests {
     #[test]
     fn lambda_compiles_body_with_its_own_parameters() {
         let mut heap = Heap::default();
-        let expr = Ast::parse_in(ModuleId::USER, "(lambda (x y) (+ x y))", &mut heap).unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let expr = Ast::parse_in(ModuleSource::USER, "(lambda (x y) (+ x y))", &mut heap).unwrap();
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         let [
@@ -1206,7 +1217,7 @@ mod tests {
         };
         let plus = heap
             .modules
-            .get(&ModuleId::USER)
+            .get(&ModuleSource::USER)
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
@@ -1215,7 +1226,7 @@ mod tests {
             &BytecodeFunctionBuilder {
                 parameters: vec![symbol!("x"), symbol!("y")],
                 instructions: vec![
-                    Instruction::Lookup(ModuleId::USER, plus),
+                    Instruction::Lookup(ModuleSource::USER, plus),
                     Instruction::LookupLocal(0),
                     Instruction::LookupLocal(1),
                     Instruction::Eval(2),
@@ -1231,12 +1242,12 @@ mod tests {
     fn lambda_inherits_module_from_enclosing_compiler() {
         let mut heap = Heap::default();
         let expr = Ast::parse_in(
-            ModuleId::USER,
+            ModuleSource::USER,
             "(lambda (x) (lambda (y) (+ z y)))",
             &mut heap,
         )
         .unwrap();
-        let module = ModuleId::file("examples/math.tl");
+        let module = ModuleSource::file("examples/math.tl");
         let bytecode = Compiler::for_module(module.clone(), &mut heap)
             .compile(&expr)
             .unwrap();
@@ -1313,12 +1324,12 @@ mod tests {
     fn capturing_lambda_emits_make_closure_and_lookup_upvalue() {
         let mut heap = Heap::default();
         let expr = Ast::parse_in(
-            ModuleId::USER,
+            ModuleSource::USER,
             "(lambda (x y) (lambda (z) (+ y x y z)))",
             &mut heap,
         )
         .unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         let [
@@ -1347,14 +1358,14 @@ mod tests {
         );
         let plus = heap
             .modules
-            .get(&ModuleId::USER)
+            .get(&ModuleSource::USER)
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
         assert_eq!(
             inner.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleId::USER, plus),
+                Instruction::Lookup(ModuleSource::USER, plus),
                 Instruction::LookupUpvalue(0),
                 Instruction::LookupUpvalue(1),
                 Instruction::LookupUpvalue(0),
@@ -1369,12 +1380,12 @@ mod tests {
     fn lambda_capturing_outer_parameter_identifies_local_capture() {
         let mut heap = Heap::default();
         let expr = Ast::parse_in(
-            ModuleId::USER,
+            ModuleSource::USER,
             "(lambda (x) (lambda (y) (+ x y)))",
             &mut heap,
         )
         .unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         assert_eq!(
@@ -1387,12 +1398,12 @@ mod tests {
     fn lambda_capturing_multiple_parameters_records_indices_and_deduplicates() {
         let mut heap = Heap::default();
         let expr = Ast::parse_in(
-            ModuleId::USER,
+            ModuleSource::USER,
             "(lambda (x y z) (lambda () (+ z x z)))",
             &mut heap,
         )
         .unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         assert_eq!(
@@ -1405,12 +1416,12 @@ mod tests {
     fn nested_closures_propagate_captures_through_intermediate_lambdas() {
         let mut heap = Heap::default();
         let expr = Ast::parse_in(
-            ModuleId::USER,
+            ModuleSource::USER,
             "(lambda (a) (lambda (b) (lambda (c) (+ a b c))))",
             &mut heap,
         )
         .unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         assert_eq!(
@@ -1432,8 +1443,8 @@ mod tests {
             "(lambda (a) (lambda (b) (+ ((lambda (c) (+ a b c)) 1) a)))",
         ] {
             let mut heap = Heap::default();
-            let expr = Ast::parse_in(ModuleId::USER, source, &mut heap).unwrap();
-            let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+            let expr = Ast::parse_in(ModuleSource::USER, source, &mut heap).unwrap();
+            let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
                 .compile(&expr)
                 .unwrap();
             assert_eq!(
@@ -1454,12 +1465,12 @@ mod tests {
     fn deeply_nested_closure_propagates_through_multiple_empty_intermediate_lambdas() {
         let mut heap = Heap::default();
         let expr = Ast::parse_in(
-            ModuleId::USER,
+            ModuleSource::USER,
             "(lambda (a) (lambda () (lambda () (lambda () a))))",
             &mut heap,
         )
         .unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         assert_eq!(
@@ -1476,12 +1487,12 @@ mod tests {
     fn shadowed_parameter_is_not_captured_from_outer_lambda() {
         let mut heap = Heap::default();
         let expr = Ast::parse_in(
-            ModuleId::USER,
+            ModuleSource::USER,
             "(lambda (x) (lambda (x) (+ x 1)))",
             &mut heap,
         )
         .unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         assert!(
@@ -1494,12 +1505,12 @@ mod tests {
     fn nested_lambda_captures_innermost_shadowing_parameter() {
         let mut heap = Heap::default();
         let three_level = Ast::parse_in(
-            ModuleId::USER,
+            ModuleSource::USER,
             "(lambda (x) (lambda (x) (lambda () x)))",
             &mut heap,
         )
         .unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&three_level)
             .unwrap();
         assert_eq!(
@@ -1511,9 +1522,13 @@ mod tests {
     #[test]
     fn duplicate_outer_parameter_captures_innermost_slot() {
         let mut heap = Heap::default();
-        let expr =
-            Ast::parse_in(ModuleId::USER, "(lambda (x x) (lambda () x))", &mut heap).unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let expr = Ast::parse_in(
+            ModuleSource::USER,
+            "(lambda (x x) (lambda () x))",
+            &mut heap,
+        )
+        .unwrap();
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         assert_eq!(
@@ -1526,12 +1541,12 @@ mod tests {
     fn outer_parameter_shadows_module_global_for_capture() {
         let mut heap = Heap::default();
         let expr = Ast::parse_in(
-            ModuleId::USER,
+            ModuleSource::USER,
             "(define x 10) (lambda (x) (lambda () x))",
             &mut heap,
         )
         .unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         assert_eq!(
@@ -1544,12 +1559,12 @@ mod tests {
     fn qualified_lookup_does_not_capture_same_named_outer_parameter() {
         let mut heap = Heap::default();
         let expr = Ast::parse_in(
-            ModuleId::USER,
+            ModuleSource::USER,
             r#"(import "lib/math.tl" as x) (lambda (x) (lambda () x.y))"#,
             &mut heap,
         )
         .unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         assert!(
@@ -1586,7 +1601,7 @@ mod tests {
                 ],
             })),
         });
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         assert_eq!(
@@ -1611,8 +1626,8 @@ mod tests {
             "(define y 1) (lambda (x) (lambda () (set! y x)))",
         ] {
             let mut heap = Heap::default();
-            let expr = Ast::parse_in(ModuleId::USER, source, &mut heap).unwrap();
-            let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+            let expr = Ast::parse_in(ModuleSource::USER, source, &mut heap).unwrap();
+            let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
                 .compile(&expr)
                 .unwrap();
             assert_eq!(
@@ -1626,7 +1641,7 @@ mod tests {
     #[test]
     fn file_module_with_closure_emits_make_closure() {
         let mut heap = Heap::default();
-        let file_mod = ModuleId::file("lib/closure.tl");
+        let file_mod = ModuleSource::file("lib/closure.tl");
         let expr = Ast::parse_in(
             file_mod.clone(),
             "(define (adder x) (lambda (y) (+ x y)))",
@@ -1649,12 +1664,12 @@ mod tests {
             value: Box::new(ast(AstKind::Const(Val::Int(1)))),
         });
         let mut heap = Heap::default();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         let x = heap
             .modules
-            .get(&ModuleId::USER)
+            .get(&ModuleSource::USER)
             .unwrap()
             .slot(symbol!("x"))
             .unwrap();
@@ -1671,26 +1686,26 @@ mod tests {
     #[test]
     fn compiling_in_missing_module_creates_module_entry() {
         let mut heap = Heap::default();
-        let module_id = ModuleId::file("examples/new_mod.tl");
-        assert!(!heap.modules.contains_key(&module_id));
+        let module_source = ModuleSource::file("examples/new_mod.tl");
+        assert!(heap.modules.get(&module_source).is_none());
 
-        Compiler::for_module(module_id.clone(), &mut heap);
-        assert!(heap.modules.contains_key(&module_id));
+        Compiler::for_module(module_source.clone(), &mut heap);
+        assert!(heap.modules.get(&module_source).is_some());
     }
 
     #[test]
     fn compiling_in_existing_module_preserves_existing_globals() {
         let mut heap = Heap::default();
         let existing = heap.symbols.intern("existing");
-        let module_id = ModuleId::file("examples/new_mod.tl");
-        heap.modules.insert(
-            module_id.clone(),
-            Module::with_values(module_id.clone(), [(existing, Val::Int(7))]),
-        );
+        let module_source = ModuleSource::file("examples/new_mod.tl");
+        heap.modules.insert(Module::with_values(
+            module_source.clone(),
+            [(existing, Val::Int(7))],
+        ));
 
-        Compiler::for_module(module_id.clone(), &mut heap);
+        Compiler::for_module(module_source.clone(), &mut heap);
         assert_eq!(
-            heap.modules.get(&module_id).unwrap().get(existing),
+            heap.modules.get(&module_source).unwrap().get(existing),
             Some(Val::Int(7))
         );
     }
@@ -1698,7 +1713,7 @@ mod tests {
     #[test]
     fn import_sets_alias_on_current_module_and_returns_nil() {
         let mut heap = Heap::default();
-        let current = ModuleId::internal(symbol!("user"));
+        let current = ModuleSource::internal(symbol!("user"));
         let expr = Ast::parse_in(
             current.clone(),
             r#"(import "path/to/file.tl" as f)"#,
@@ -1711,12 +1726,12 @@ mod tests {
 
         assert_eq!(
             heap.modules.get(&current).unwrap().get_import(symbol!("f")),
-            Some(&ModuleId::file("path/to/file.tl"))
+            Some(&ModuleSource::file("path/to/file.tl"))
         );
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::EnsureLoaded(ModuleId::file("path/to/file.tl")),
+                Instruction::EnsureLoaded(ModuleSource::file("path/to/file.tl")),
                 Instruction::PushConst(Val::Nil),
                 Instruction::Return,
             ]
@@ -1726,10 +1741,9 @@ mod tests {
     #[test]
     fn internal_import_sets_alias_and_returns_nil_without_ensure_loaded() {
         let mut heap = Heap::default();
-        let math_id = ModuleId::internal(symbol!("math"));
-        heap.modules
-            .insert(math_id.clone(), Module::new(math_id.clone()));
-        let current = ModuleId::USER;
+        let math_source = ModuleSource::internal(symbol!("math"));
+        heap.modules.insert(Module::new(math_source.clone()));
+        let current = ModuleSource::USER;
         let expr = Ast::parse_in(current.clone(), "(import math as m)", &mut heap).unwrap();
         let bytecode = Compiler::for_module(current.clone(), &mut heap)
             .compile(&expr)
@@ -1737,7 +1751,7 @@ mod tests {
 
         assert_eq!(
             heap.modules.get(&current).unwrap().get_import(symbol!("m")),
-            Some(&math_id)
+            Some(&math_source)
         );
         assert_eq!(
             bytecode.instructions().as_ref(),
@@ -1748,22 +1762,22 @@ mod tests {
     #[test]
     fn internal_import_of_missing_module_returns_module_not_found() {
         let mut heap = Heap::default();
-        let current = ModuleId::USER;
+        let current = ModuleSource::USER;
         let expr = Ast::parse_in(current.clone(), "(import missing)", &mut heap).unwrap();
         let res = Compiler::for_module(current, &mut heap).compile(&expr);
 
         assert_eq!(
             res,
-            Err(CompilerError::ModuleNotFound(ModuleId::internal(symbol!(
-                "missing"
-            ))))
+            Err(CompilerError::ModuleNotFound(ModuleSource::internal(
+                symbol!("missing")
+            )))
         );
     }
 
     #[test]
     fn import_returns_module_not_found_if_current_module_missing() {
         let mut heap = Heap::default();
-        let current = ModuleId::internal(symbol!("user"));
+        let current = ModuleSource::internal(symbol!("user"));
         let expr = Ast::parse_in(
             current.clone(),
             r#"(import "path/to/file.tl" as f)"#,
@@ -1783,11 +1797,11 @@ mod tests {
     fn initial_pass_declares_defines_without_overwriting_existing() {
         let mut heap = Heap::default();
         let existing = heap.symbols.intern("existing");
-        let current = ModuleId::USER;
-        heap.modules.insert(
+        let current = ModuleSource::USER;
+        heap.modules.insert(Module::with_values(
             current.clone(),
-            Module::with_values(current.clone(), [(existing, Val::Int(99))]),
-        );
+            [(existing, Val::Int(99))],
+        ));
 
         let expr = Ast::parse_in(
             current.clone(),
@@ -1808,7 +1822,7 @@ mod tests {
     #[test]
     fn lookup_uses_current_module_for_defined_symbols_including_forward_refs() {
         let mut heap = Heap::default();
-        let current = ModuleId::file("examples/app.tl");
+        let current = ModuleSource::file("examples/app.tl");
         let expr = Ast::parse_in(
             current.clone(),
             "(define f (lambda () g)) (define g 42) g",
@@ -1844,7 +1858,7 @@ mod tests {
     #[test]
     fn lookup_resolves_module_alias_via_imports() {
         let mut heap = Heap::default();
-        let current = ModuleId::USER;
+        let current = ModuleSource::USER;
         let expr = Ast::parse_in(
             current.clone(),
             r#"(import "lib/math.tl" as m) m.add"#,
@@ -1855,19 +1869,19 @@ mod tests {
             .compile(&expr)
             .unwrap();
 
-        let math_id = ModuleId::file("lib/math.tl");
+        let math_source = ModuleSource::file("lib/math.tl");
         let add = heap
             .modules
-            .get(&math_id)
+            .get(&math_source)
             .unwrap()
             .slot(symbol!("add"))
             .unwrap();
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::EnsureLoaded(math_id.clone()),
+                Instruction::EnsureLoaded(math_source.clone()),
                 Instruction::PushConst(Val::Nil),
-                Instruction::Lookup(math_id, add),
+                Instruction::Lookup(math_source, add),
                 Instruction::Return,
             ]
         );
@@ -1876,7 +1890,7 @@ mod tests {
     #[test]
     fn lookup_with_unknown_module_alias_returns_error() {
         let mut heap = Heap::default();
-        let current = ModuleId::USER;
+        let current = ModuleSource::USER;
         let expr = Ast::parse_in(current.clone(), "unknown.fn", &mut heap).unwrap();
         let res = Compiler::for_module(current.clone(), &mut heap).compile(&expr);
 
@@ -1892,7 +1906,7 @@ mod tests {
     #[test]
     fn import_after_lookup_is_resolved_by_initial_pass() {
         let mut heap = Heap::default();
-        let current = ModuleId::USER;
+        let current = ModuleSource::USER;
         let expr = Ast::parse_in(
             current.clone(),
             r#"(define f (lambda () m.add)) (import "lib/math.tl" as m)"#,
@@ -1909,27 +1923,26 @@ mod tests {
         }) else {
             panic!("expected BytecodeFunction");
         };
-        let math_id = ModuleId::file("lib/math.tl");
+        let math_source = ModuleSource::file("lib/math.tl");
         let add = heap
             .modules
-            .get(&math_id)
+            .get(&math_source)
             .unwrap()
             .slot(symbol!("add"))
             .unwrap();
         let f = heap.bytecode_functions.get(*f_handle).unwrap();
         assert_eq!(
             f.instructions().as_ref(),
-            &[Instruction::Lookup(math_id, add), Instruction::Return]
+            &[Instruction::Lookup(math_source, add), Instruction::Return]
         );
     }
 
     #[test]
     fn lookup_resolves_internal_module_alias_via_imports() {
         let mut heap = Heap::default();
-        let math_id = ModuleId::internal(symbol!("math"));
-        heap.modules
-            .insert(math_id.clone(), Module::new(math_id.clone()));
-        let current = ModuleId::USER;
+        let math_source = ModuleSource::internal(symbol!("math"));
+        heap.modules.insert(Module::new(math_source.clone()));
+        let current = ModuleSource::USER;
         let expr = Ast::parse_in(current.clone(), "(import math as m) m.add", &mut heap).unwrap();
         let bytecode = Compiler::for_module(current, &mut heap)
             .compile(&expr)
@@ -1937,7 +1950,7 @@ mod tests {
 
         let add = heap
             .modules
-            .get(&math_id)
+            .get(&math_source)
             .unwrap()
             .slot(symbol!("add"))
             .unwrap();
@@ -1945,7 +1958,7 @@ mod tests {
             bytecode.instructions().as_ref(),
             &[
                 Instruction::PushConst(Val::Nil),
-                Instruction::Lookup(math_id, add),
+                Instruction::Lookup(math_source, add),
                 Instruction::Return,
             ]
         );
@@ -1964,16 +1977,17 @@ mod tests {
             "(if #true (import math))",
         ] {
             let mut heap = Heap::default();
-            let expr = Ast::parse_in(ModuleId::USER, source, &mut heap).unwrap();
-            let res = Compiler::for_module(ModuleId::USER, &mut heap).compile(&expr);
+            let expr = Ast::parse_in(ModuleSource::USER, source, &mut heap).unwrap();
+            let res = Compiler::for_module(ModuleSource::USER, &mut heap).compile(&expr);
             assert_eq!(res, Err(CompilerError::ImportNotAtTopLevel), "{source}");
         }
 
         let begin_import = ast(AstKind::Begin(vec![ast(AstKind::Import {
-            module: ModuleId::file("lib/math.tl"),
+            module: ModuleSource::file("lib/math.tl"),
             alias: symbol!("math"),
         })]));
-        let res = Compiler::for_module(ModuleId::USER, &mut Heap::default()).compile(&begin_import);
+        let res =
+            Compiler::for_module(ModuleSource::USER, &mut Heap::default()).compile(&begin_import);
         assert_eq!(res, Err(CompilerError::ImportNotAtTopLevel));
     }
 
@@ -1999,20 +2013,24 @@ mod tests {
             "(or (define x 1))",
         ] {
             let mut heap = Heap::default();
-            let expr = Ast::parse_in(ModuleId::USER, source, &mut heap).unwrap();
-            let res = Compiler::for_module(ModuleId::USER, &mut heap).compile(&expr);
+            let expr = Ast::parse_in(ModuleSource::USER, source, &mut heap).unwrap();
+            let res = Compiler::for_module(ModuleSource::USER, &mut heap).compile(&expr);
             assert_eq!(res, Err(CompilerError::DefineNotAtTopLevel), "{source}");
         }
 
         // A failed nested define inside a top-level define should not leave a partial binding.
         let mut heap = Heap::default();
-        let expr =
-            Ast::parse_in(ModuleId::USER, "(define outer (define inner 1))", &mut heap).unwrap();
-        let res = Compiler::for_module(ModuleId::USER, &mut heap).compile(&expr);
+        let expr = Ast::parse_in(
+            ModuleSource::USER,
+            "(define outer (define inner 1))",
+            &mut heap,
+        )
+        .unwrap();
+        let res = Compiler::for_module(ModuleSource::USER, &mut heap).compile(&expr);
         assert_eq!(res, Err(CompilerError::DefineNotAtTopLevel));
         assert_eq!(
             heap.modules
-                .get(&ModuleId::USER)
+                .get(&ModuleSource::USER)
                 .unwrap()
                 .get(symbol!("outer")),
             None
@@ -2022,14 +2040,15 @@ mod tests {
             name: symbol!("x"),
             value: Box::new(ast(AstKind::Const(Val::Int(1)))),
         })]));
-        let res = Compiler::for_module(ModuleId::USER, &mut Heap::default()).compile(&begin_define);
+        let res =
+            Compiler::for_module(ModuleSource::USER, &mut Heap::default()).compile(&begin_define);
         assert_eq!(res, Err(CompilerError::DefineNotAtTopLevel));
     }
 
     #[test]
     fn file_module_compilation_emits_mark_loaded() {
         let mut heap = Heap::default();
-        let file_mod = ModuleId::file("lib/math.tl");
+        let file_mod = ModuleSource::file("lib/math.tl");
         let file_expr = Ast::parse_in(file_mod.clone(), "(if #true 1 2)", &mut heap).unwrap();
         let file_func = Compiler::for_module(file_mod.clone(), &mut heap)
             .compile_module(&file_expr)
@@ -2051,8 +2070,8 @@ mod tests {
     #[test]
     fn internal_module_compilation_omits_mark_loaded() {
         let mut heap = Heap::default();
-        let internal_expr = Ast::parse_in(ModuleId::USER, "(if #true 1 2)", &mut heap).unwrap();
-        let internal_func = Compiler::for_module(ModuleId::USER, &mut heap)
+        let internal_expr = Ast::parse_in(ModuleSource::USER, "(if #true 1 2)", &mut heap).unwrap();
+        let internal_func = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile_module(&internal_expr)
             .unwrap();
         assert!(
@@ -2066,13 +2085,14 @@ mod tests {
     #[test]
     fn tail_let_compiles_bindings_and_sets_locals_count() {
         let mut heap = Heap::default();
-        let expr = Ast::parse_in(ModuleId::USER, "(let ((x 1) (y 2)) (+ x y))", &mut heap).unwrap();
-        let func = Compiler::for_module(ModuleId::USER, &mut heap)
+        let expr =
+            Ast::parse_in(ModuleSource::USER, "(let ((x 1) (y 2)) (+ x y))", &mut heap).unwrap();
+        let func = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         let plus = heap
             .modules
-            .get(&ModuleId::USER)
+            .get(&ModuleSource::USER)
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
@@ -2084,7 +2104,7 @@ mod tests {
                 Instruction::SetLocal(0),
                 Instruction::PushConst(Val::Int(2)),
                 Instruction::SetLocal(1),
-                Instruction::Lookup(ModuleId::USER, plus),
+                Instruction::Lookup(ModuleSource::USER, plus),
                 Instruction::LookupLocal(0),
                 Instruction::LookupLocal(1),
                 Instruction::Eval(2),
@@ -2096,13 +2116,14 @@ mod tests {
     #[test]
     fn non_tail_let_leaves_body_result_on_stack() {
         let mut heap = Heap::default();
-        let non_tail = Ast::parse_in(ModuleId::USER, "(+ 1 (let ((x 2)) x))", &mut heap).unwrap();
-        let non_tail_func = Compiler::for_module(ModuleId::USER, &mut heap)
+        let non_tail =
+            Ast::parse_in(ModuleSource::USER, "(+ 1 (let ((x 2)) x))", &mut heap).unwrap();
+        let non_tail_func = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&non_tail)
             .unwrap();
         let plus = heap
             .modules
-            .get(&ModuleId::USER)
+            .get(&ModuleSource::USER)
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
@@ -2110,7 +2131,7 @@ mod tests {
         assert_eq!(
             non_tail_func.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleId::USER, plus),
+                Instruction::Lookup(ModuleSource::USER, plus),
                 Instruction::PushConst(Val::Int(1)),
                 Instruction::PushConst(Val::Int(2)),
                 Instruction::SetLocal(0),
@@ -2124,8 +2145,8 @@ mod tests {
     #[test]
     fn empty_body_let_emits_nil_constant() {
         let mut heap = Heap::default();
-        let empty_body = Ast::parse_in(ModuleId::USER, "(let ((x 1)))", &mut heap).unwrap();
-        let empty_body_func = Compiler::for_module(ModuleId::USER, &mut heap)
+        let empty_body = Ast::parse_in(ModuleSource::USER, "(let ((x 1)))", &mut heap).unwrap();
+        let empty_body_func = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&empty_body)
             .unwrap();
         assert_eq!(empty_body_func.locals_count(), 1);
@@ -2144,12 +2165,12 @@ mod tests {
     fn let_offsets_locals_after_parameters_and_handles_shadowing() {
         let mut heap = Heap::default();
         let expr = Ast::parse_in(
-            ModuleId::USER,
+            ModuleSource::USER,
             "(lambda (a) (+ (let ((b 1) (a (+ a b))) a) a))",
             &mut heap,
         )
         .unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         let [
@@ -2164,7 +2185,7 @@ mod tests {
         };
         let plus = heap
             .modules
-            .get(&ModuleId::USER)
+            .get(&ModuleSource::USER)
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
@@ -2174,10 +2195,10 @@ mod tests {
                 parameters: vec![symbol!("a")],
                 locals_count: 2,
                 instructions: vec![
-                    Instruction::Lookup(ModuleId::USER, plus),
+                    Instruction::Lookup(ModuleSource::USER, plus),
                     Instruction::PushConst(Val::Int(1)),
                     Instruction::SetLocal(1),
-                    Instruction::Lookup(ModuleId::USER, plus),
+                    Instruction::Lookup(ModuleSource::USER, plus),
                     Instruction::LookupLocal(0),
                     Instruction::LookupLocal(1),
                     Instruction::Eval(2),
@@ -2197,12 +2218,12 @@ mod tests {
     fn lambda_capturing_param_and_let_binding_identifies_local_captures() {
         let mut heap = Heap::default();
         let param_and_let = Ast::parse_in(
-            ModuleId::USER,
+            ModuleSource::USER,
             "(lambda (a) (let ((b 1)) (lambda () (+ a b))))",
             &mut heap,
         )
         .unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&param_and_let)
             .unwrap();
         assert_eq!(
@@ -2215,12 +2236,12 @@ mod tests {
     fn lambda_capturing_shadowed_let_binding_captures_let_slot() {
         let mut heap = Heap::default();
         let shadowed = Ast::parse_in(
-            ModuleId::USER,
+            ModuleSource::USER,
             "(lambda (a) (let ((a 1)) (lambda () a)))",
             &mut heap,
         )
         .unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&shadowed)
             .unwrap();
         assert_eq!(
@@ -2233,8 +2254,8 @@ mod tests {
     fn lambda_capturing_top_level_let_binding_identifies_local_capture() {
         let mut heap = Heap::default();
         let top_level =
-            Ast::parse_in(ModuleId::USER, "(let ((x 1)) (lambda () x))", &mut heap).unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+            Ast::parse_in(ModuleSource::USER, "(let ((x 1)) (lambda () x))", &mut heap).unwrap();
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&top_level)
             .unwrap();
         assert_eq!(
@@ -2246,13 +2267,13 @@ mod tests {
     #[test]
     fn set_on_module_symbol_emits_set_instruction() {
         let mut heap = Heap::default();
-        let expr = Ast::parse_in(ModuleId::USER, "(set! x 1)", &mut heap).unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let expr = Ast::parse_in(ModuleSource::USER, "(set! x 1)", &mut heap).unwrap();
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         let x = heap
             .modules
-            .get(&ModuleId::USER)
+            .get(&ModuleSource::USER)
             .unwrap()
             .slot(symbol!("x"))
             .unwrap();
@@ -2269,10 +2290,14 @@ mod tests {
     #[test]
     fn set_on_local_variable_emits_set_local_and_nil() {
         let mut heap = Heap::default();
-        let expr = Ast::parse_in(ModuleId::USER, "(set! b 1)", &mut heap).unwrap();
-        let bytecode = Compiler::new(ModuleId::USER, &mut heap, vec![symbol!("a"), symbol!("b")])
-            .compile(&expr)
-            .unwrap();
+        let expr = Ast::parse_in(ModuleSource::USER, "(set! b 1)", &mut heap).unwrap();
+        let bytecode = Compiler::new(
+            ModuleSource::USER,
+            &mut heap,
+            vec![symbol!("a"), symbol!("b")],
+        )
+        .compile(&expr)
+        .unwrap();
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
@@ -2288,12 +2313,12 @@ mod tests {
     fn set_on_captured_variable_emits_set_upvalue_and_records_capture() {
         let mut heap = Heap::default();
         let expr = Ast::parse_in(
-            ModuleId::USER,
+            ModuleSource::USER,
             "(lambda (x) (lambda () (set! x 2)))",
             &mut heap,
         )
         .unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         let [
@@ -2330,16 +2355,16 @@ mod tests {
     #[test]
     fn set_with_nested_import_returns_import_not_at_top_level_error() {
         let mut heap = Heap::default();
-        let expr = Ast::parse_in(ModuleId::USER, "(set! x (import vec))", &mut heap).unwrap();
-        let res = Compiler::for_module(ModuleId::USER, &mut heap).compile(&expr);
+        let expr = Ast::parse_in(ModuleSource::USER, "(set! x (import vec))", &mut heap).unwrap();
+        let res = Compiler::for_module(ModuleSource::USER, &mut heap).compile(&expr);
         assert_eq!(res, Err(CompilerError::ImportNotAtTopLevel));
     }
 
     #[test]
     fn when_without_body_in_tail_position_discards_pred_and_returns_nil() {
         let mut heap = Heap::default();
-        let expr = Ast::parse_in(ModuleId::USER, "(when 1)", &mut heap).unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let expr = Ast::parse_in(ModuleSource::USER, "(when 1)", &mut heap).unwrap();
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         assert_eq!(
@@ -2355,20 +2380,20 @@ mod tests {
     #[test]
     fn when_without_body_in_non_tail_position_pops_pred_and_pushes_nil() {
         let mut heap = Heap::default();
-        let expr = Ast::parse_in(ModuleId::USER, "(f (when 1))", &mut heap).unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let expr = Ast::parse_in(ModuleSource::USER, "(f (when 1))", &mut heap).unwrap();
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         let f = heap
             .modules
-            .get(&ModuleId::USER)
+            .get(&ModuleSource::USER)
             .unwrap()
             .slot(symbol!("f"))
             .unwrap();
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleId::USER, f),
+                Instruction::Lookup(ModuleSource::USER, f),
                 Instruction::PushConst(Val::Int(1)),
                 Instruction::Pop(1),
                 Instruction::PushConst(Val::Nil),
@@ -2381,8 +2406,8 @@ mod tests {
     #[test]
     fn tail_when_returns_from_body_and_nil_branch() {
         let mut heap = Heap::default();
-        let expr = Ast::parse_in(ModuleId::USER, "(when #true 1 2)", &mut heap).unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let expr = Ast::parse_in(ModuleSource::USER, "(when #true 1 2)", &mut heap).unwrap();
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         assert_eq!(
@@ -2402,20 +2427,20 @@ mod tests {
     #[test]
     fn non_tail_when_jumps_over_nil_branch_after_body() {
         let mut heap = Heap::default();
-        let expr = Ast::parse_in(ModuleId::USER, "(f (when #true 1 2))", &mut heap).unwrap();
-        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+        let expr = Ast::parse_in(ModuleSource::USER, "(f (when #true 1 2))", &mut heap).unwrap();
+        let bytecode = Compiler::for_module(ModuleSource::USER, &mut heap)
             .compile(&expr)
             .unwrap();
         let f = heap
             .modules
-            .get(&ModuleId::USER)
+            .get(&ModuleSource::USER)
             .unwrap()
             .slot(symbol!("f"))
             .unwrap();
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleId::USER, f),
+                Instruction::Lookup(ModuleSource::USER, f),
                 Instruction::PushConst(Val::Bool(true)),
                 Instruction::JumpIfNot(4),
                 Instruction::PushConst(Val::Int(1)),

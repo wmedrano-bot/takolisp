@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use crate::{
-    Heap, ModuleId,
+    Heap, ModuleSource,
     reader::{Atom, Reader, ReaderErrorKind},
     tokenizer::{Span, Token},
     val::{Symbol, Val},
@@ -62,7 +62,7 @@ pub enum AstKind {
         body: Vec<Ast>,
     },
     Import {
-        module: ModuleId,
+        module: ModuleSource,
         alias: Symbol,
     },
 }
@@ -75,7 +75,7 @@ impl Default for AstKind {
 
 impl Ast {
     pub fn parse_in(
-        module: ModuleId,
+        module: ModuleSource,
         source: &str,
         heap: &mut Heap,
     ) -> Result<Ast, AstBuilderError> {
@@ -101,7 +101,7 @@ impl Ast {
 
     fn from_sexpr(
         expr: &SExpr,
-        module: &ModuleId,
+        module: &ModuleSource,
         heap: &mut Heap,
     ) -> Result<Ast, AstBuilderError> {
         let kind = match &expr.kind {
@@ -138,7 +138,7 @@ impl AstKind {
     fn from_list(
         items: &[SExpr],
         span: Span,
-        module: &ModuleId,
+        module: &ModuleSource,
         heap: &mut Heap,
     ) -> Result<AstKind, AstBuilderError> {
         match items {
@@ -198,7 +198,7 @@ impl AstKind {
     fn parse_define(
         args: &[SExpr],
         span: Span,
-        module: &ModuleId,
+        module: &ModuleSource,
         heap: &mut Heap,
     ) -> Result<AstKind, AstBuilderError> {
         let [target, rest @ ..] = args else {
@@ -259,7 +259,7 @@ impl AstKind {
     fn parse_set(
         args: &[SExpr],
         span: Span,
-        module: &ModuleId,
+        module: &ModuleSource,
         heap: &mut Heap,
     ) -> Result<AstKind, AstBuilderError> {
         let [name_expr, value_expr] = args else {
@@ -288,7 +288,7 @@ impl AstKind {
     fn parse_if(
         args: &[SExpr],
         span: Span,
-        module: &ModuleId,
+        module: &ModuleSource,
         heap: &mut Heap,
     ) -> Result<AstKind, AstBuilderError> {
         match args {
@@ -315,7 +315,7 @@ impl AstKind {
     fn parse_when(
         args: &[SExpr],
         span: Span,
-        module: &ModuleId,
+        module: &ModuleSource,
         heap: &mut Heap,
     ) -> Result<AstKind, AstBuilderError> {
         match args {
@@ -342,7 +342,7 @@ impl AstKind {
     fn parse_while(
         args: &[SExpr],
         span: Span,
-        module: &ModuleId,
+        module: &ModuleSource,
         heap: &mut Heap,
     ) -> Result<AstKind, AstBuilderError> {
         match args {
@@ -369,7 +369,7 @@ impl AstKind {
     fn parse_lambda(
         args: &[SExpr],
         span: Span,
-        module: &ModuleId,
+        module: &ModuleSource,
         heap: &mut Heap,
     ) -> Result<AstKind, AstBuilderError> {
         let [params, body @ ..] = args else {
@@ -394,7 +394,7 @@ impl AstKind {
         name: Option<Symbol>,
         params: &[SExpr],
         body: &[SExpr],
-        module: &ModuleId,
+        module: &ModuleSource,
         heap: &mut Heap,
     ) -> Result<AstKind, AstBuilderError> {
         let mut parameters = Vec::with_capacity(params.len());
@@ -421,7 +421,7 @@ impl AstKind {
     fn parse_let(
         args: &[SExpr],
         span: Span,
-        module: &ModuleId,
+        module: &ModuleSource,
         heap: &mut Heap,
     ) -> Result<AstKind, AstBuilderError> {
         let [bindings, body @ ..] = args else {
@@ -473,7 +473,7 @@ impl AstKind {
 
     fn parse_begin(
         args: &[SExpr],
-        module: &ModuleId,
+        module: &ModuleSource,
         heap: &mut Heap,
     ) -> Result<AstKind, AstBuilderError> {
         let exprs = args
@@ -485,7 +485,7 @@ impl AstKind {
 
     fn parse_and(
         args: &[SExpr],
-        module: &ModuleId,
+        module: &ModuleSource,
         heap: &mut Heap,
     ) -> Result<AstKind, AstBuilderError> {
         let exprs = args
@@ -497,7 +497,7 @@ impl AstKind {
 
     fn parse_or(
         args: &[SExpr],
-        module: &ModuleId,
+        module: &ModuleSource,
         heap: &mut Heap,
     ) -> Result<AstKind, AstBuilderError> {
         let exprs = args
@@ -510,7 +510,7 @@ impl AstKind {
     fn parse_import(
         args: &[SExpr],
         span: Span,
-        module: &ModuleId,
+        module: &ModuleSource,
         heap: &mut Heap,
     ) -> Result<AstKind, AstBuilderError> {
         let (target_expr, alias_expr) = match args {
@@ -549,7 +549,7 @@ impl AstKind {
         let (resolved_module, alias) = match &target_expr.kind {
             SExprKind::Ident(name) => {
                 let alias = parse_explicit_alias(alias_expr)?.unwrap_or(*name);
-                (ModuleId::internal(*name), alias)
+                (ModuleSource::internal(*name), alias)
             }
             SExprKind::Const(val @ (Val::EmptyString | Val::String(_))) => {
                 let path = val
@@ -577,13 +577,13 @@ impl AstKind {
                     }
                 };
                 let resolved_module = match module {
-                    ModuleId::File(current_file) if import_path.is_relative() => {
+                    ModuleSource::File(current_file) if import_path.is_relative() => {
                         match current_file.parent() {
-                            Some(parent) => ModuleId::file(parent.join(import_path)),
-                            None => ModuleId::file(import_path),
+                            Some(parent) => ModuleSource::file(parent.join(import_path)),
+                            None => ModuleSource::file(import_path),
                         }
                     }
-                    _ => ModuleId::file(import_path),
+                    _ => ModuleSource::file(import_path),
                 };
                 (resolved_module, alias)
             }
@@ -662,7 +662,7 @@ struct OpenList {
 }
 
 pub struct AstBuilder<'a> {
-    module: ModuleId,
+    module: ModuleSource,
     heap: &'a mut Heap,
     expr: Option<SExpr>,
     open_lists: Vec<OpenList>,
@@ -751,7 +751,7 @@ impl std::fmt::Display for AstBuilderError {
 impl std::error::Error for AstBuilderError {}
 
 impl<'a> AstBuilder<'a> {
-    pub fn new(module: ModuleId, heap: &'a mut Heap) -> Self {
+    pub fn new(module: ModuleSource, heap: &'a mut Heap) -> Self {
         Self {
             module,
             heap,
@@ -861,7 +861,7 @@ mod tests {
     #[test]
     fn empty_source_is_empty() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "\n", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "\n", &mut Heap::default()),
             Ok(Ast {
                 kind: AstKind::Const(Val::Nil),
                 span: (0..0).into(),
@@ -872,7 +872,7 @@ mod tests {
     #[test]
     fn literal_is_constant() {
         let mut heap = Heap::default();
-        let ast = Ast::parse_in(ModuleId::USER, "1 2.0 \"hello\"", &mut heap).unwrap();
+        let ast = Ast::parse_in(ModuleSource::USER, "1 2.0 \"hello\"", &mut heap).unwrap();
         assert_eq!(ast.span, (0..13).into());
         let AstKind::TopLevel(items) = ast.kind else {
             panic!("expected TopLevel");
@@ -904,7 +904,7 @@ mod tests {
         let mut heap = Heap::default();
         let expected = heap.symbols.intern("identifier");
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "identifier", &mut heap),
+            Ast::parse_in(ModuleSource::USER, "identifier", &mut heap),
             Ok(Ast {
                 kind: AstKind::Lookup {
                     module_alias: None,
@@ -918,7 +918,7 @@ mod tests {
     #[test]
     fn qualified_identifier_parses_alias_and_name() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "math.add", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "math.add", &mut Heap::default()),
             Ok(Ast {
                 kind: AstKind::Lookup {
                     module_alias: Some(symbol!("math")),
@@ -932,14 +932,14 @@ mod tests {
     #[test]
     fn leading_or_trailing_dot_identifier_is_error() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, ".foo", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, ".foo", &mut Heap::default()),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidLookup,
                 span: (0..4).into(),
             })
         );
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "foo.", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "foo.", &mut Heap::default()),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidLookup,
                 span: (0..4).into(),
@@ -951,7 +951,7 @@ mod tests {
     fn nested_qualified_identifier_is_error() {
         for source in ["a.m.c", "a.b.c.d", "a..b"] {
             assert_eq!(
-                Ast::parse_in(ModuleId::USER, source, &mut Heap::default()),
+                Ast::parse_in(ModuleSource::USER, source, &mut Heap::default()),
                 Err(AstBuilderError {
                     kind: AstBuilderErrorKind::InvalidLookup,
                     span: (0..source.len()).into(),
@@ -964,7 +964,7 @@ mod tests {
     #[test]
     fn nested_expr_is_parsed() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(a (b c))", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(a (b c))", &mut Heap::default()),
             Ok(Ast {
                 kind: AstKind::Eval {
                     func: Box::new(Ast {
@@ -1002,7 +1002,7 @@ mod tests {
     #[test]
     fn empty_expr_is_error() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "()", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "()", &mut Heap::default()),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::EmptyExpression,
                 span: (0..2).into()
@@ -1013,7 +1013,7 @@ mod tests {
     #[test]
     fn if_parsed_as_if_expr() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(if #true 1)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(if #true 1)", &mut Heap::default()),
             Ok(Ast {
                 kind: AstKind::If {
                     pred: Box::new(Ast {
@@ -1030,7 +1030,7 @@ mod tests {
             })
         );
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(if #true 1 2)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(if #true 1 2)", &mut Heap::default()),
             Ok(Ast {
                 kind: AstKind::If {
                     pred: Box::new(Ast {
@@ -1055,7 +1055,7 @@ mod tests {
     fn if_wrong_arg_count_is_error() {
         for (source, actual) in [("(if)", 0), ("(if #true)", 1), ("(if #true 1 2 3)", 4)] {
             assert_eq!(
-                Ast::parse_in(ModuleId::USER, source, &mut Heap::default()),
+                Ast::parse_in(ModuleSource::USER, source, &mut Heap::default()),
                 Err(AstBuilderError {
                     kind: AstBuilderErrorKind::InvalidArgCount {
                         expected: "2 or 3",
@@ -1071,7 +1071,7 @@ mod tests {
     #[test]
     fn while_without_pred_is_error() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(while)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(while)", &mut Heap::default()),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidArgCount {
                     expected: "1 or more",
@@ -1085,7 +1085,7 @@ mod tests {
     #[test]
     fn while_without_body_is_parsed() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(while #true)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(while #true)", &mut Heap::default()),
             Ok(Ast {
                 span: (0..13).into(),
                 kind: AstKind::While {
@@ -1102,7 +1102,11 @@ mod tests {
     #[test]
     fn while_with_body_is_parsed() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(while #true 1 2 3)", &mut Heap::default()),
+            Ast::parse_in(
+                ModuleSource::USER,
+                "(while #true 1 2 3)",
+                &mut Heap::default()
+            ),
             Ok(Ast {
                 span: (0..19).into(),
                 kind: AstKind::While {
@@ -1132,14 +1136,18 @@ mod tests {
     #[test]
     fn lambda_with_non_symbol_param_is_error() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(lambda (1) 1)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(lambda (1) 1)", &mut Heap::default()),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidLambdaParameters,
                 span: (9..10).into(),
             })
         );
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(lambda (x (y)) x)", &mut Heap::default()),
+            Ast::parse_in(
+                ModuleSource::USER,
+                "(lambda (x (y)) x)",
+                &mut Heap::default()
+            ),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidLambdaParameters,
                 span: (11..14).into(),
@@ -1150,7 +1158,7 @@ mod tests {
     #[test]
     fn lambda_returns_lambda_node() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(lambda ())", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(lambda ())", &mut Heap::default()),
             Ok(Ast {
                 kind: AstKind::Lambda {
                     name: None,
@@ -1161,7 +1169,7 @@ mod tests {
             })
         );
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(lambda () 1 2)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(lambda () 1 2)", &mut Heap::default()),
             Ok(Ast {
                 kind: AstKind::Lambda {
                     name: None,
@@ -1185,7 +1193,7 @@ mod tests {
     #[test]
     fn lambda_missing_params_returns_invalid_arg_count() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(lambda)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(lambda)", &mut Heap::default()),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidArgCount {
                     expected: "list params with body",
@@ -1199,14 +1207,14 @@ mod tests {
     #[test]
     fn lambda_with_non_list_params_returns_invalid_lambda_parameters() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(lambda 1 2)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(lambda 1 2)", &mut Heap::default()),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidLambdaParameters,
                 span: (0..12).into(),
             }),
         );
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(lambda x x)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(lambda x x)", &mut Heap::default()),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidLambdaParameters,
                 span: (0..12).into(),
@@ -1217,7 +1225,7 @@ mod tests {
     #[test]
     fn let_returns_let_node() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(let ())", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(let ())", &mut Heap::default()),
             Ok(Ast {
                 kind: AstKind::Let {
                     bindings: vec![],
@@ -1228,7 +1236,7 @@ mod tests {
         );
         assert_eq!(
             Ast::parse_in(
-                ModuleId::USER,
+                ModuleSource::USER,
                 "(let ((x 1) (y (+ x 2))) x y)",
                 &mut Heap::default()
             ),
@@ -1296,7 +1304,7 @@ mod tests {
     #[test]
     fn let_missing_bindings_returns_invalid_arg_count() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(let)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(let)", &mut Heap::default()),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidArgCount {
                     expected: "bindings list with body",
@@ -1321,7 +1329,7 @@ mod tests {
             ("(let ((a.b 1)) 2)", 7..10),
         ] {
             assert_eq!(
-                Ast::parse_in(ModuleId::USER, source, &mut Heap::default()),
+                Ast::parse_in(ModuleSource::USER, source, &mut Heap::default()),
                 Err(AstBuilderError {
                     kind: AstBuilderErrorKind::InvalidLetBindings,
                     span: span.into(),
@@ -1334,7 +1342,7 @@ mod tests {
     #[test]
     fn define_parsed_as_define_node() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(define x 1)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(define x 1)", &mut Heap::default()),
             Ok(Ast {
                 kind: AstKind::Define {
                     name: symbol!("x"),
@@ -1352,7 +1360,7 @@ mod tests {
     fn define_wrong_arg_count_is_error() {
         for (source, actual) in [("(define)", 0), ("(define x)", 1), ("(define x 1 2)", 3)] {
             assert_eq!(
-                Ast::parse_in(ModuleId::USER, source, &mut Heap::default()),
+                Ast::parse_in(ModuleSource::USER, source, &mut Heap::default()),
                 Err(AstBuilderError {
                     kind: AstBuilderErrorKind::InvalidArgCount {
                         expected: "2",
@@ -1368,21 +1376,21 @@ mod tests {
     #[test]
     fn define_non_symbol_target_is_error() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(define 1 2)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(define 1 2)", &mut Heap::default()),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidDefineTarget,
                 span: (8..9).into(),
             })
         );
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(define () 1)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(define () 1)", &mut Heap::default()),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidDefineTarget,
                 span: (8..10).into(),
             })
         );
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(define (1 x) x)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(define (1 x) x)", &mut Heap::default()),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidDefineTarget,
                 span: (9..10).into(),
@@ -1393,14 +1401,18 @@ mod tests {
     #[test]
     fn define_qualified_name_is_error() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(define m.x 1)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(define m.x 1)", &mut Heap::default()),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidDefineTarget,
                 span: (8..11).into(),
             })
         );
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(define (m.f x) x)", &mut Heap::default()),
+            Ast::parse_in(
+                ModuleSource::USER,
+                "(define (m.f x) x)",
+                &mut Heap::default()
+            ),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidDefineTarget,
                 span: (9..12).into(),
@@ -1411,7 +1423,7 @@ mod tests {
     #[test]
     fn set_parsed_as_set_node() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(set! x 1)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(set! x 1)", &mut Heap::default()),
             Ok(Ast {
                 kind: AstKind::Set {
                     name: symbol!("x"),
@@ -1429,7 +1441,7 @@ mod tests {
     fn set_wrong_arg_count_is_error() {
         for (source, actual) in [("(set!)", 0), ("(set! x)", 1), ("(set! x 1 2)", 3)] {
             assert_eq!(
-                Ast::parse_in(ModuleId::USER, source, &mut Heap::default()),
+                Ast::parse_in(ModuleSource::USER, source, &mut Heap::default()),
                 Err(AstBuilderError {
                     kind: AstBuilderErrorKind::InvalidArgCount {
                         expected: "2",
@@ -1450,7 +1462,7 @@ mod tests {
             ("(set! (x) 1)", 6..9),
         ] {
             assert_eq!(
-                Ast::parse_in(ModuleId::USER, source, &mut Heap::default()),
+                Ast::parse_in(ModuleSource::USER, source, &mut Heap::default()),
                 Err(AstBuilderError {
                     kind: AstBuilderErrorKind::InvalidSetTarget,
                     span: span.into(),
@@ -1463,7 +1475,7 @@ mod tests {
     #[test]
     fn set_qualified_name_is_error() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(set! m.x 1)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(set! m.x 1)", &mut Heap::default()),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidSetTarget,
                 span: (6..9).into(),
@@ -1475,7 +1487,7 @@ mod tests {
     fn lambda_qualified_parameter_is_error() {
         for (source, span) in [("(lambda (a.b) 1)", 9..12), ("(define (f a.b) 1)", 11..14)] {
             assert_eq!(
-                Ast::parse_in(ModuleId::USER, source, &mut Heap::default()),
+                Ast::parse_in(ModuleSource::USER, source, &mut Heap::default()),
                 Err(AstBuilderError {
                     kind: AstBuilderErrorKind::InvalidLambdaParameters,
                     span: span.into(),
@@ -1489,7 +1501,7 @@ mod tests {
     fn define_lambda_parsed_as_define_with_lambda() {
         assert_eq!(
             Ast::parse_in(
-                ModuleId::USER,
+                ModuleSource::USER,
                 "(define (foo bar) (+ bar 1))",
                 &mut Heap::default()
             ),
@@ -1533,7 +1545,11 @@ mod tests {
             })
         );
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(define (foo) 1 2)", &mut Heap::default()),
+            Ast::parse_in(
+                ModuleSource::USER,
+                "(define (foo) 1 2)",
+                &mut Heap::default()
+            ),
             Ok(Ast {
                 kind: AstKind::Define {
                     name: symbol!("foo"),
@@ -1559,7 +1575,7 @@ mod tests {
             })
         );
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(define (foo))", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(define (foo))", &mut Heap::default()),
             Ok(Ast {
                 kind: AstKind::Define {
                     name: symbol!("foo"),
@@ -1580,7 +1596,11 @@ mod tests {
     #[test]
     fn define_lambda_with_non_symbol_param_is_error() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(define (foo 1) 1)", &mut Heap::default()),
+            Ast::parse_in(
+                ModuleSource::USER,
+                "(define (foo 1) 1)",
+                &mut Heap::default()
+            ),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidLambdaParameters,
                 span: (13..14).into(),
@@ -1588,7 +1608,7 @@ mod tests {
         );
         assert_eq!(
             Ast::parse_in(
-                ModuleId::USER,
+                ModuleSource::USER,
                 "(define (foo x (y)) x)",
                 &mut Heap::default()
             ),
@@ -1603,13 +1623,13 @@ mod tests {
     fn import_parses_path_with_default_or_explicit_alias() {
         assert_eq!(
             Ast::parse_in(
-                ModuleId::USER,
+                ModuleSource::USER,
                 r#"(import "path/to/file.tl")"#,
                 &mut Heap::default()
             ),
             Ok(Ast {
                 kind: AstKind::Import {
-                    module: ModuleId::file("path/to/file.tl"),
+                    module: ModuleSource::file("path/to/file.tl"),
                     alias: symbol!("file"),
                 },
                 span: (0..26).into(),
@@ -1617,13 +1637,13 @@ mod tests {
         );
         assert_eq!(
             Ast::parse_in(
-                ModuleId::USER,
+                ModuleSource::USER,
                 r#"(import "path/to/file.tl" as f)"#,
                 &mut Heap::default()
             ),
             Ok(Ast {
                 kind: AstKind::Import {
-                    module: ModuleId::file("path/to/file.tl"),
+                    module: ModuleSource::file("path/to/file.tl"),
                     alias: symbol!("f"),
                 },
                 span: (0..31).into(),
@@ -1635,13 +1655,13 @@ mod tests {
     fn import_resolves_relative_and_normalized_paths() {
         assert_eq!(
             Ast::parse_in(
-                ModuleId::file("dir/sub/main.tl"),
+                ModuleSource::file("dir/sub/main.tl"),
                 r#"(import "../shared/./math.tl")"#,
                 &mut Heap::default(),
             ),
             Ok(Ast {
                 kind: AstKind::Import {
-                    module: ModuleId::file("dir/shared/math.tl"),
+                    module: ModuleSource::file("dir/shared/math.tl"),
                     alias: symbol!("math"),
                 },
                 span: (0..30).into(),
@@ -1649,13 +1669,13 @@ mod tests {
         );
         assert_eq!(
             Ast::parse_in(
-                ModuleId::file("dir/sub/main.tl"),
+                ModuleSource::file("dir/sub/main.tl"),
                 r#"(import "/abs/../lib/math.tl" as m)"#,
                 &mut Heap::default(),
             ),
             Ok(Ast {
                 kind: AstKind::Import {
-                    module: ModuleId::file("/lib/math.tl"),
+                    module: ModuleSource::file("/lib/math.tl"),
                     alias: symbol!("m"),
                 },
                 span: (0..35).into(),
@@ -1666,10 +1686,10 @@ mod tests {
     #[test]
     fn import_symbol_parses_internal_module_with_default_alias() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(import math)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(import math)", &mut Heap::default()),
             Ok(Ast {
                 kind: AstKind::Import {
-                    module: ModuleId::internal(symbol!("math")),
+                    module: ModuleSource::internal(symbol!("math")),
                     alias: symbol!("math"),
                 },
                 span: (0..13).into(),
@@ -1677,13 +1697,13 @@ mod tests {
         );
         assert_eq!(
             Ast::parse_in(
-                ModuleId::file("dir/sub/main.tl"),
+                ModuleSource::file("dir/sub/main.tl"),
                 "(import math)",
                 &mut Heap::default(),
             ),
             Ok(Ast {
                 kind: AstKind::Import {
-                    module: ModuleId::internal(symbol!("math")),
+                    module: ModuleSource::internal(symbol!("math")),
                     alias: symbol!("math"),
                 },
                 span: (0..13).into(),
@@ -1694,10 +1714,14 @@ mod tests {
     #[test]
     fn import_symbol_with_explicit_alias_parses_internal_module() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(import math as m)", &mut Heap::default()),
+            Ast::parse_in(
+                ModuleSource::USER,
+                "(import math as m)",
+                &mut Heap::default()
+            ),
             Ok(Ast {
                 kind: AstKind::Import {
-                    module: ModuleId::internal(symbol!("math")),
+                    module: ModuleSource::internal(symbol!("math")),
                     alias: symbol!("m"),
                 },
                 span: (0..18).into(),
@@ -1708,7 +1732,7 @@ mod tests {
     #[test]
     fn import_with_wrong_arg_count_returns_invalid_arg_count() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(import)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(import)", &mut Heap::default()),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidArgCount {
                     expected: "1 or 3",
@@ -1719,7 +1743,7 @@ mod tests {
         );
         assert_eq!(
             Ast::parse_in(
-                ModuleId::USER,
+                ModuleSource::USER,
                 r#"(import "path/to/file.tl" f)"#,
                 &mut Heap::default()
             ),
@@ -1732,7 +1756,7 @@ mod tests {
             })
         );
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(import math m)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(import math m)", &mut Heap::default()),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidArgCount {
                     expected: "1 or 3",
@@ -1746,14 +1770,14 @@ mod tests {
     #[test]
     fn import_with_invalid_path_or_alias_returns_invalid_import() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(import 123)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(import 123)", &mut Heap::default()),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidImport,
                 span: (8..11).into(),
             })
         );
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(import a.b)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(import a.b)", &mut Heap::default()),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidImport,
                 span: (8..11).into(),
@@ -1761,7 +1785,7 @@ mod tests {
         );
         assert_eq!(
             Ast::parse_in(
-                ModuleId::USER,
+                ModuleSource::USER,
                 r#"(import "path/to/file.tl" to f)"#,
                 &mut Heap::default()
             ),
@@ -1772,7 +1796,7 @@ mod tests {
         );
         assert_eq!(
             Ast::parse_in(
-                ModuleId::USER,
+                ModuleSource::USER,
                 r#"(import "path/to/file.tl" as 1)"#,
                 &mut Heap::default()
             ),
@@ -1782,14 +1806,18 @@ mod tests {
             })
         );
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(import math as a.b)", &mut Heap::default()),
+            Ast::parse_in(
+                ModuleSource::USER,
+                "(import math as a.b)",
+                &mut Heap::default()
+            ),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidImport,
                 span: (16..19).into(),
             })
         );
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, r#"(import "")"#, &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, r#"(import "")"#, &mut Heap::default()),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidImport,
                 span: (8..10).into(),
@@ -1800,14 +1828,14 @@ mod tests {
     #[test]
     fn begin_parsed_as_begin_node() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(begin)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(begin)", &mut Heap::default()),
             Ok(Ast {
                 kind: AstKind::Begin(vec![]),
                 span: (0..7).into(),
             })
         );
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(begin 1 2)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(begin 1 2)", &mut Heap::default()),
             Ok(Ast {
                 kind: AstKind::Begin(vec![
                     Ast {
@@ -1827,14 +1855,14 @@ mod tests {
     #[test]
     fn and_parsed_as_and_node() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(and)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(and)", &mut Heap::default()),
             Ok(Ast {
                 kind: AstKind::And(vec![]),
                 span: (0..5).into(),
             })
         );
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(and #true 1)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(and #true 1)", &mut Heap::default()),
             Ok(Ast {
                 kind: AstKind::And(vec![
                     Ast {
@@ -1854,14 +1882,14 @@ mod tests {
     #[test]
     fn or_parsed_as_or_node() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(or)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(or)", &mut Heap::default()),
             Ok(Ast {
                 kind: AstKind::Or(vec![]),
                 span: (0..4).into(),
             })
         );
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(or #false 1)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(or #false 1)", &mut Heap::default()),
             Ok(Ast {
                 kind: AstKind::Or(vec![
                     Ast {
@@ -1882,7 +1910,7 @@ mod tests {
     fn comments_only_source_parses_as_nil() {
         assert_eq!(
             Ast::parse_in(
-                ModuleId::USER,
+                ModuleSource::USER,
                 "; only a comment\n;; another",
                 &mut Heap::default()
             ),
@@ -1901,7 +1929,7 @@ mod tests {
         let eval_start = source.find("(+ x 2)").unwrap();
         let eval_end = eval_start + "(+ x 2)".len();
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, source, &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, source, &mut Heap::default()),
             Ok(Ast {
                 span: (define_start..eval_end).into(),
                 kind: AstKind::TopLevel(vec![
@@ -1949,34 +1977,34 @@ mod tests {
     fn quote_shorthand_parses_symbol_and_literals_as_const() {
         let mut heap = Heap::default();
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "'foo", &mut heap),
+            Ast::parse_in(ModuleSource::USER, "'foo", &mut heap),
             Ok(Ast {
                 kind: AstKind::Const(Val::Symbol(symbol!("foo"))),
                 span: (0..4).into(),
             })
         );
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "'42", &mut heap),
+            Ast::parse_in(ModuleSource::USER, "'42", &mut heap),
             Ok(Ast {
                 kind: AstKind::Const(Val::Int(42)),
                 span: (0..3).into(),
             })
         );
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "'#true", &mut heap),
+            Ast::parse_in(ModuleSource::USER, "'#true", &mut heap),
             Ok(Ast {
                 kind: AstKind::Const(Val::Bool(true)),
                 span: (0..6).into(),
             })
         );
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "'()", &mut heap),
+            Ast::parse_in(ModuleSource::USER, "'()", &mut heap),
             Ok(Ast {
                 kind: AstKind::Const(Val::Nil),
                 span: (0..3).into(),
             })
         );
-        let ast = Ast::parse_in(ModuleId::USER, r#"'"hi""#, &mut heap).unwrap();
+        let ast = Ast::parse_in(ModuleSource::USER, r#"'"hi""#, &mut heap).unwrap();
         assert_eq!(ast.span, (0..5).into());
         let AstKind::Const(Val::String(handle)) = ast.kind else {
             panic!("expected string const");
@@ -1988,13 +2016,13 @@ mod tests {
     fn quote_special_form_parses_as_const() {
         let mut heap = Heap::default();
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(quote foo)", &mut heap),
+            Ast::parse_in(ModuleSource::USER, "(quote foo)", &mut heap),
             Ok(Ast {
                 kind: AstKind::Const(Val::Symbol(symbol!("foo"))),
                 span: (0..11).into(),
             })
         );
-        let ast = Ast::parse_in(ModuleId::USER, "(quote (1 2))", &mut heap).unwrap();
+        let ast = Ast::parse_in(ModuleSource::USER, "(quote (1 2))", &mut heap).unwrap();
         assert_eq!(ast.span, (0..13).into());
         let AstKind::Const(val) = ast.kind else {
             panic!("expected const");
@@ -2005,8 +2033,12 @@ mod tests {
     #[test]
     fn quoted_list_preserves_nested_datums_and_keywords() {
         let mut heap = Heap::default();
-        let ast =
-            Ast::parse_in(ModuleId::USER, r#"'(define (x 1) () "hi" 'y)"#, &mut heap).unwrap();
+        let ast = Ast::parse_in(
+            ModuleSource::USER,
+            r#"'(define (x 1) () "hi" 'y)"#,
+            &mut heap,
+        )
+        .unwrap();
         assert_eq!(ast.span, (0..26).into());
         let AstKind::Const(val) = ast.kind else {
             panic!("expected const");
@@ -2016,7 +2048,7 @@ mod tests {
             r#"(define (x 1) nil "hi" (quote y))"#
         );
 
-        let nested = Ast::parse_in(ModuleId::USER, "''x", &mut heap).unwrap();
+        let nested = Ast::parse_in(ModuleSource::USER, "''x", &mut heap).unwrap();
         assert_eq!(nested.span, (0..3).into());
         let AstKind::Const(val) = nested.kind else {
             panic!("expected const");
@@ -2031,7 +2063,7 @@ mod tests {
             let source = format!("'{name}");
             let expected = heap.symbols.intern(name);
             assert_eq!(
-                Ast::parse_in(ModuleId::USER, &source, &mut heap),
+                Ast::parse_in(ModuleSource::USER, &source, &mut heap),
                 Ok(Ast {
                     kind: AstKind::Const(Val::Symbol(expected)),
                     span: (0..source.len()).into(),
@@ -2045,7 +2077,7 @@ mod tests {
     fn quote_wrong_arg_count_is_error() {
         for (source, actual) in [("(quote)", 0), ("(quote a b)", 2)] {
             assert_eq!(
-                Ast::parse_in(ModuleId::USER, source, &mut Heap::default()),
+                Ast::parse_in(ModuleSource::USER, source, &mut Heap::default()),
                 Err(AstBuilderError {
                     kind: AstBuilderErrorKind::InvalidArgCount {
                         expected: "1",
@@ -2061,14 +2093,14 @@ mod tests {
     #[test]
     fn unterminated_quote_returns_error() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, " '", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, " '", &mut Heap::default()),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::UnterminatedQuote,
                 span: (1..2).into(),
             })
         );
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(a '", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(a '", &mut Heap::default()),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::UnterminatedQuote,
                 span: (3..4).into(),
@@ -2079,7 +2111,7 @@ mod tests {
     #[test]
     fn when_without_pred_is_error() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(when)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(when)", &mut Heap::default()),
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidArgCount {
                     expected: "1 or more",
@@ -2093,7 +2125,7 @@ mod tests {
     #[test]
     fn when_without_body_is_parsed() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(when #true)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(when #true)", &mut Heap::default()),
             Ok(Ast {
                 span: (0..12).into(),
                 kind: AstKind::When {
@@ -2110,7 +2142,7 @@ mod tests {
     #[test]
     fn when_with_body_is_parsed() {
         assert_eq!(
-            Ast::parse_in(ModuleId::USER, "(when #true 1 2)", &mut Heap::default()),
+            Ast::parse_in(ModuleSource::USER, "(when #true 1 2)", &mut Heap::default()),
             Ok(Ast {
                 span: (0..16).into(),
                 kind: AstKind::When {

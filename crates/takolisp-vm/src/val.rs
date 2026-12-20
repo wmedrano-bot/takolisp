@@ -438,7 +438,9 @@ impl std::fmt::Debug for FormattedVal<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{ModuleId, Vm, error::VmErrorKind, symbol, val::function::BytecodeFunctionBuilder};
+    use crate::{
+        ModuleSource, Vm, error::VmErrorKind, symbol, val::function::BytecodeFunctionBuilder,
+    };
 
     use super::*;
 
@@ -561,7 +563,7 @@ mod tests {
             .bytecode_functions
             .insert(
                 BytecodeFunctionBuilder {
-                    module: ModuleId::internal(symbol!("test")),
+                    module: ModuleSource::internal(symbol!("test")),
                     name: Some(symbol!("add")),
                     ..Default::default()
                 }
@@ -581,7 +583,7 @@ mod tests {
             .bytecode_functions
             .insert(
                 BytecodeFunctionBuilder {
-                    module: ModuleId::internal(symbol!("test")),
+                    module: ModuleSource::internal(symbol!("test")),
                     name: Some(long_name),
                     ..Default::default()
                 }
@@ -600,7 +602,7 @@ mod tests {
             .bytecode_functions
             .insert(
                 BytecodeFunctionBuilder {
-                    module: ModuleId::internal(symbol!("test")),
+                    module: ModuleSource::internal(symbol!("test")),
                     ..Default::default()
                 }
                 .build(),
@@ -622,7 +624,7 @@ mod tests {
             .bytecode_functions
             .insert(
                 BytecodeFunctionBuilder {
-                    module: ModuleId::USER,
+                    module: ModuleSource::USER,
                     name: Some(symbol!("add")),
                     ..Default::default()
                 }
@@ -654,7 +656,7 @@ mod tests {
             .bytecode_functions
             .insert(
                 BytecodeFunctionBuilder {
-                    module: ModuleId::internal(symbol!("test")),
+                    module: ModuleSource::internal(symbol!("test")),
                     name: Some(symbol!("add")),
                     ..Default::default()
                 }
@@ -683,7 +685,7 @@ mod tests {
             .bytecode_functions
             .insert(
                 BytecodeFunctionBuilder {
-                    module: ModuleId::internal(symbol!("test")),
+                    module: ModuleSource::internal(symbol!("test")),
                     name: Some(symbol!("add")),
                     ..Default::default()
                 }
@@ -885,7 +887,7 @@ mod tests {
             heap.bytecode_functions
                 .insert(
                     BytecodeFunctionBuilder {
-                        module: ModuleId::internal(symbol!("test")),
+                        module: ModuleSource::internal(symbol!("test")),
                         name: Some(symbol!("f")),
                         ..Default::default()
                     }

@@ -1,5 +1,5 @@
 use crate::{
-    Heap, Module, ModuleId,
+    Heap, Module, ModuleSource,
     builtins::{exact_args, register_module},
     error::VmErrorKind,
     val::{Val, function::NativeFunction},
@@ -34,7 +34,7 @@ pub static CLEAR_FN: NativeFunction = NativeFunction::new(
 pub(crate) const BUILTINS: &[&NativeFunction] = &[&PUSH_FN, &POP_FN, &SET_FN, &CLEAR_FN];
 
 pub fn register(heap: &mut Heap) -> Module {
-    register_module(ModuleId::VEC, BUILTINS, heap)
+    register_module(ModuleSource::VEC, BUILTINS, heap)
 }
 
 pub(crate) fn checked_index(index: i64, len: usize) -> Result<usize, VmErrorKind> {

@@ -23,7 +23,7 @@ impl<'a> GarbageCollector<'a> {
     pub fn new(vm: &'a mut Vm) -> Self {
         let heap = &mut vm.heap;
         let mut state = MarkState::new(heap);
-        for module in heap.modules.values() {
+        for (_, module) in heap.modules.iter() {
             for val in module.values() {
                 state.mark(heap, val);
             }
@@ -252,7 +252,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        InvalidHandle, ModuleId, Slot, symbol,
+        InvalidHandle, ModuleSource, Slot, symbol,
         val::function::{BytecodeFunctionBuilder, Instruction},
     };
 
@@ -324,9 +324,13 @@ mod tests {
         let extra_str = alloc_str(&mut vm, "extra");
         let dead_str = alloc_str(&mut vm, "dead");
 
-        vm.module_or_init(&ModuleId::USER)
+        vm.heap
+            .modules
+            .get_or_create(&ModuleSource::USER)
             .insert(symbol!("a"), Val::String(user_str));
-        vm.module_or_init(&ModuleId::internal(symbol!("extra")))
+        vm.heap
+            .modules
+            .get_or_create(&ModuleSource::internal(symbol!("extra")))
             .insert(symbol!("b"), Val::String(extra_str));
 
         GarbageCollector::new(&mut vm).sweep();

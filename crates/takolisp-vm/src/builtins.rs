@@ -1,5 +1,5 @@
 use crate::{
-    Heap, Module, ModuleId,
+    Heap, Module, ModuleSource,
     error::VmErrorKind,
     val::{Val, function::NativeFunction},
 };
@@ -76,12 +76,12 @@ const BUILTINS: &[&NativeFunction] = &[
 ];
 
 pub(crate) fn register_module(
-    id: ModuleId,
+    source: ModuleSource,
     builtins: &[&'static NativeFunction],
     heap: &mut Heap,
 ) -> Module {
     Module::with_values(
-        id,
+        source,
         builtins
             .iter()
             .map(|&func| (heap.symbols.intern(func.name()), Val::NativeFunction(func))),
@@ -89,7 +89,7 @@ pub(crate) fn register_module(
 }
 
 pub fn register(heap: &mut Heap) -> Module {
-    register_module(ModuleId::GLOBAL, BUILTINS, heap)
+    register_module(ModuleSource::GLOBAL, BUILTINS, heap)
 }
 
 #[inline]
