@@ -51,7 +51,6 @@
   (str "<section class=\"doc-section\" id=\"special-forms\">\n"
        "  <div class=\"section-head\">\n"
        "    <h1><a href=\"#special-forms\">Special Forms</a></h1>\n"
-       "    <span class=\"count\">" (len metadata.special-forms) " forms</span>\n"
        "  </div>\n"
        "  <p class=\"section-note\">Core syntax handled directly by the compiler rather than bound as functions in <code>global</code>.</p>\n"
        "  <div class=\"entries\">\n"
@@ -70,7 +69,6 @@
     (str "<section class=\"doc-section\" id=\"" sec-id "\">\n"
          "  <div class=\"section-head\">\n"
          "    <h1><a href=\"#" sec-id "\">Module <code>" esc-mod "</code></a></h1>\n"
-         "    <span class=\"count\">" (len bindings) " bindings</span>\n"
          "  </div>\n"
          "  <div class=\"section-meta\">\n"
          "    <p class=\"section-note\">" (util.escape-html (metadata.module-summary mod)) "</p>\n"
@@ -81,70 +79,38 @@
          "\n  </div>\n"
          "</section>")))
 
+(define (render-nav-link href label is-active)
+  (let ((link-class (if is-active " class=\"nav-link active\" aria-current=\"page\"" " class=\"nav-link\"")))
+    (str "        <a href=\"" href "\"" link-class ">" label "</a>")))
+
 (define (render-sidebar-special-forms root-prefix active-key)
-  (let ((is-active (= active-key "special-forms"))
-        (open-attr (if is-active " open" ""))
-        (link-class (if is-active " class=\"active\" aria-current=\"page\"" ""))
-        (page-href (str root-prefix "special-forms.html"))
-        (entry-prefix (if is-active "#" (str page-href "#"))))
-    (str "<details class=\"nav-group\"" open-attr ">\n"
-         "  <summary><a href=\"" page-href "\"" link-class ">Special Forms</a> <span class=\"nav-count\">" (len metadata.special-forms) "</span></summary>\n"
-         "  <ul>\n"
-         (str.join
-           (util.map-list
-             (lambda (form)
-               (let ((name (nth form 0))
-                     (id (str "sf-" (util.symbol-slug name))))
-                 (str "    <li><a href=\"" entry-prefix (util.escape-html id) "\"><code>" (util.escape-html name) "</code></a></li>")))
-             metadata.special-forms)
-           "\n")
-         "\n  </ul>\n"
-         "</details>")))
+  (render-nav-link (str root-prefix "special-forms.html")
+                   "Special Forms"
+                   (= active-key "special-forms")))
 
 (define (render-sidebar-module mod root-prefix active-key)
   (let ((mod-str (str mod))
-        (esc-mod (util.escape-html mod-str))
-        (sec-id (str "mod-" mod-str))
-        (is-active (= active-key sec-id))
-        (open-attr (if is-active " open" ""))
-        (link-class (if is-active " class=\"active\" aria-current=\"page\"" ""))
-        (page-href (str root-prefix "modules/" esc-mod ".html"))
-        (entry-prefix (if is-active "#" (str page-href "#")))
-        (bindings (meta.bindings mod)))
-    (str "<details class=\"nav-group\"" open-attr ">\n"
-         "  <summary><a href=\"" page-href "\"" link-class ">" esc-mod "</a> <span class=\"nav-count\">" (len bindings) "</span></summary>\n"
-         "  <ul>\n"
-         (str.join
-           (util.map-list
-             (lambda (sym)
-               (let ((name-str (str sym))
-                     (id (str "fn-" mod-str "-" (util.symbol-slug name-str))))
-                 (str "    <li><a href=\"" entry-prefix (util.escape-html id) "\"><code>" (util.escape-html (metadata.qualified-plain mod name-str)) "</code></a></li>")))
-             bindings)
-           "\n")
-         "\n  </ul>\n"
-         "</details>")))
+        (esc-mod (util.escape-html mod-str)))
+    (render-nav-link (str root-prefix "modules/" esc-mod ".html")
+                     esc-mod
+                     (= active-key (str "mod-" mod-str)))))
 
 (define (render-module-card mod)
   (let ((esc-mod (util.escape-html (str mod)))
-        (bindings (meta.bindings mod))
         (import-meta (if (= mod 'global)
                          ""
                          (str "  <div class=\"overview-card-meta\"><code class=\"import-pill\">(import " esc-mod ")</code></div>\n"))))
     (str "<a class=\"overview-card\" href=\"modules/" esc-mod ".html\">\n"
-         "  <div class=\"overview-card-head\">\n"
-         "    <span class=\"overview-card-title\"><code>" esc-mod "</code></span>\n"
-         "    <span class=\"count\">" (len bindings) " bindings</span>\n"
-         "  </div>\n"
+         "  <span class=\"overview-card-title\"><code>" esc-mod "</code></span>\n"
          "  <p class=\"overview-card-desc\">" (util.escape-html (metadata.module-summary mod)) "</p>\n"
          import-meta
          "</a>")))
 
 (define (render-page title root-prefix active-key mods body-html)
-  (let ((overview-class (if (= active-key "index")
-                            " class=\"nav-overview active\" aria-current=\"page\""
-                            " class=\"nav-overview\""))
-        (sidebar-html (str "        <a href=\"" root-prefix "index.html\"" overview-class ">Overview</a>\n"
+  (let ((sidebar-html (str (render-nav-link (str root-prefix "index.html")
+                                            "Overview"
+                                            (= active-key "index"))
+                           "\n"
                            (render-sidebar-special-forms root-prefix active-key)
                            "\n"
                            (str.join
@@ -181,7 +147,7 @@
          "    <main class=\"content\" id=\"top\">\n"
          body-html
          "\n      <footer class=\"page-footer\">\n"
-         "        Generated by <code>tools/generate-docs.tl</code> using Takolisp's <code>meta</code> and <code>fs</code> modules.\n"
+         "        Generated with <a href=\"https://github.com/wmedrano/takolisp/blob/main/tools/generate-docs.tl\">Takolisp</a>.\n"
          "      </footer>\n"
          "    </main>\n"
          "  </div>\n"
@@ -189,29 +155,18 @@
          "</html>\n")))
 
 (define (render-index-page mods)
-  (let ((total-bindings (metadata.count-bindings mods))
-        (total-forms (len metadata.special-forms))
-        (body-html
+  (let ((body-html
           (str "      <header class=\"page-header\">\n"
                "        <img class=\"hero-logo\" src=\"logo.svg\" alt=\"Takolisp logo\" width=\"96\" height=\"96\">\n"
                "        <div class=\"hero-text\">\n"
                "          <h1>Takolisp Standard Library</h1>\n"
-               "          <p class=\"lead\">Reference for Takolisp special forms and built-in modules, generated directly via runtime introspection.</p>\n"
-               "          <div class=\"stats\">\n"
-               "            <span class=\"stat\">" total-forms " special forms</span>\n"
-               "            <span class=\"stat\">" (len mods) " modules</span>\n"
-               "            <span class=\"stat\">" total-bindings " built-in bindings</span>\n"
-               "          </div>\n"
                "        </div>\n"
                "      </header>\n"
                "      <section class=\"overview-section\">\n"
                "        <h2 class=\"overview-heading\">Core Language</h2>\n"
                "        <div class=\"overview-grid\">\n"
                "          <a class=\"overview-card\" href=\"special-forms.html\">\n"
-               "            <div class=\"overview-card-head\">\n"
-               "              <span class=\"overview-card-title\">Special Forms</span>\n"
-               "              <span class=\"count\">" total-forms " forms</span>\n"
-               "            </div>\n"
+               "            <span class=\"overview-card-title\">Special Forms</span>\n"
                "            <p class=\"overview-card-desc\">Core syntax handled directly by the compiler rather than bound as functions in <code>global</code>.</p>\n"
                "          </a>\n"
                "        </div>\n"

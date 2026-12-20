@@ -44,12 +44,6 @@
         (others (util.filter (lambda (m) (!= m 'global)) mods)))
     (concat globals others)))
 
-(define (count-bindings mods)
-  (if (empty? mods)
-      0
-      (+ (len (meta.bindings (first mods)))
-         (count-bindings (rest mods)))))
-
 (define (module-summary mod)
   (if (= mod 'global)
       "Available everywhere without an import."
@@ -67,8 +61,3 @@
   (if (= mod 'global)
       (util.escape-html name-str)
       (str "<span class=\"mod-prefix\">" (util.escape-html (str mod)) ".</span>" (util.escape-html name-str))))
-
-(define (qualified-plain mod name-str)
-  (if (= mod 'global)
-      name-str
-      (str (str mod) "." name-str)))
