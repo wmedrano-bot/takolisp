@@ -23,6 +23,7 @@ pub enum CompilerError {
         module: ModuleId,
         alias: Symbol,
     },
+    DefineNotAtTopLevel,
     ImportNotAtTopLevel,
     ImportAliasConflict {
         alias: Symbol,
@@ -185,7 +186,10 @@ impl<'a> Compiler<'a> {
     fn prepare_module(&mut self, ast: &Ast, is_top_level: bool) -> Result<(), CompilerError> {
         match &ast.kind {
             AstKind::Define { name, value } => {
-                // TODO: Drop support for non top-level define.
+                if !is_top_level {
+                    return Err(CompilerError::DefineNotAtTopLevel);
+                }
+                self.prepare_module(value, false)?;
                 let current_module = self
                     .heap
                     .modules
@@ -194,7 +198,6 @@ impl<'a> Compiler<'a> {
                 if current_module.get(*name).is_none() {
                     current_module.insert(*name, Val::Undefined);
                 }
-                self.prepare_module(value, false)?;
             }
             AstKind::Set { name: _, value } => {
                 self.prepare_module(value, false)?;
@@ -1458,12 +1461,31 @@ mod tests {
     #[test]
     fn named_inner_lambda_and_sibling_closures_record_each_closure() {
         let mut heap = Heap::default();
-        let expr = Ast::parse_in(
-            ModuleId::USER,
-            "(define (outer x y) (define (get-x) x) (list get-x (lambda () y)))",
-            &mut heap,
-        )
-        .unwrap();
+        let expr = ast(AstKind::Define {
+            name: symbol!("outer"),
+            value: Box::new(ast(AstKind::Lambda {
+                name: Some(symbol!("outer")),
+                parameters: vec![symbol!("x"), symbol!("y")],
+                body: vec![
+                    ast(AstKind::Lambda {
+                        name: Some(symbol!("get-x")),
+                        parameters: vec![],
+                        body: vec![ast(AstKind::Lookup {
+                            module_alias: None,
+                            name: symbol!("x"),
+                        })],
+                    }),
+                    ast(AstKind::Lambda {
+                        name: None,
+                        parameters: vec![],
+                        body: vec![ast(AstKind::Lookup {
+                            module_alias: None,
+                            name: symbol!("y"),
+                        })],
+                    }),
+                ],
+            })),
+        });
         let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
             .compile(&expr)
             .unwrap();
@@ -1486,7 +1508,7 @@ mod tests {
             "(lambda (x) (lambda () (and #true x)))",
             "(lambda (x) (lambda () (or #false x)))",
             "(lambda (x) (lambda () (x 1)))",
-            "(lambda (x) (lambda () (define y x)))",
+            "(define y 1) (lambda (x) (lambda () (set! y x)))",
         ] {
             let mut heap = Heap::default();
             let expr = Ast::parse_in(ModuleId::USER, source, &mut heap).unwrap();
@@ -1662,7 +1684,7 @@ mod tests {
 
         let expr = Ast::parse_in(
             current.clone(),
-            "(define existing 1) (define fresh 2) (lambda () (define nested 3))",
+            "(define existing 1) (define fresh 2)",
             &mut heap,
         )
         .unwrap();
@@ -1673,7 +1695,6 @@ mod tests {
         let user_mod = heap.modules.get(&current).unwrap();
         assert_eq!(user_mod.get(existing), Some(Val::Int(99)));
         assert_eq!(user_mod.get(symbol!("fresh")), Some(Val::Undefined));
-        assert_eq!(user_mod.get(symbol!("nested")), Some(Val::Undefined));
     }
 
     #[test]
@@ -1826,6 +1847,55 @@ mod tests {
         })]));
         let res = Compiler::for_module(ModuleId::USER, &mut Heap::default()).compile(&begin_import);
         assert_eq!(res, Err(CompilerError::ImportNotAtTopLevel));
+    }
+
+    #[test]
+    fn non_top_level_define_returns_error() {
+        for source in [
+            "(if #true (define x 1))",
+            "(if #true 1 (define x 1))",
+            "(if (define x 1) 1 2)",
+            "(when #true (define x 1))",
+            "(when (define x 1) 1)",
+            "(while #false (define x 1))",
+            "(while (define x 1) 1)",
+            "(lambda () (define x 1))",
+            "(let ((a (define x 1))) a)",
+            "(let ((a 1)) (define x 1))",
+            "(define x (define y 1))",
+            "(set! x (define y 1))",
+            "(+ (define x 1))",
+            "((define x 1) 2)",
+            "(begin (define x 1))",
+            "(and (define x 1))",
+            "(or (define x 1))",
+        ] {
+            let mut heap = Heap::default();
+            let expr = Ast::parse_in(ModuleId::USER, source, &mut heap).unwrap();
+            let res = Compiler::for_module(ModuleId::USER, &mut heap).compile(&expr);
+            assert_eq!(res, Err(CompilerError::DefineNotAtTopLevel), "{source}");
+        }
+
+        // A failed nested define inside a top-level define should not leave a partial binding.
+        let mut heap = Heap::default();
+        let expr =
+            Ast::parse_in(ModuleId::USER, "(define outer (define inner 1))", &mut heap).unwrap();
+        let res = Compiler::for_module(ModuleId::USER, &mut heap).compile(&expr);
+        assert_eq!(res, Err(CompilerError::DefineNotAtTopLevel));
+        assert_eq!(
+            heap.modules
+                .get(&ModuleId::USER)
+                .unwrap()
+                .get(symbol!("outer")),
+            None
+        );
+
+        let begin_define = ast(AstKind::Begin(vec![ast(AstKind::Define {
+            name: symbol!("x"),
+            value: Box::new(ast(AstKind::Const(Val::Int(1)))),
+        })]));
+        let res = Compiler::for_module(ModuleId::USER, &mut Heap::default()).compile(&begin_define);
+        assert_eq!(res, Err(CompilerError::DefineNotAtTopLevel));
     }
 
     #[test]

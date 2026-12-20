@@ -616,9 +616,27 @@ mod tests {
     #[test]
     fn closure_functions_display_with_optional_name() {
         let mut vm = Vm::new();
-        let named_closure = vm
-            .eval_str("(define (make x) (define (add y) (+ x y)) add) (make 1)")
+        let named_fn = vm
+            .heap_mut()
+            .bytecode_functions
+            .insert(
+                BytecodeFunctionBuilder {
+                    module: ModuleId::USER,
+                    name: Some(symbol!("add")),
+                    ..Default::default()
+                }
+                .build(),
+            )
             .unwrap();
+        let named_closure = Val::ClosureFunction(
+            vm.heap_mut()
+                .closure_functions
+                .insert(ClosureFunction {
+                    bytecode: named_fn,
+                    upvalues: Box::new([]),
+                })
+                .unwrap(),
+        );
         assert_eq!(named_closure.formatted(vm.heap()).to_string(), "#<fn* add>");
 
         let anon_closure = vm
@@ -643,7 +661,7 @@ mod tests {
             )
             .unwrap();
         let named_closure = vm
-            .eval_str("(define (make x) (define (add y) (+ x y)) add) (make 1)")
+            .eval_str("((lambda (x) (lambda (y) (+ x y))) 1)")
             .unwrap();
 
         let empty_heap = Heap::default();
@@ -672,7 +690,7 @@ mod tests {
             )
             .unwrap();
         let named_closure = vm
-            .eval_str("(define (make x) (define (add y) (+ x y)) add) (make 1)")
+            .eval_str("((lambda (x) (lambda (y) (+ x y))) 1)")
             .unwrap();
 
         let empty_heap = Heap::default();

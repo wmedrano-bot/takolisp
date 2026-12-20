@@ -601,7 +601,7 @@ mod tests {
         assert_eq!(vm.eval_str("(begin 42)"), Ok(Val::Int(42)));
         assert_eq!(vm.eval_str("(begin 1 2 3)"), Ok(Val::Int(3)));
         assert_eq!(
-            vm.eval_str("(begin (define x 10) (+ x 5))"),
+            vm.eval_str("(define x 0) (begin (set! x 10) (+ x 5))"),
             Ok(Val::Int(15))
         );
     }
@@ -656,13 +656,13 @@ mod tests {
     #[test]
     fn and_evaluates_side_effects_only_until_short_circuit() {
         let mut vm = Vm::new();
-        assert_eq!(vm.eval_str("(and #true (define x 5) x)"), Ok(Val::Int(5)));
-        assert_vm_err!(
-            vm.eval_str("(and #false (define y 5)) y"),
-            VmErrorKind::SymbolNotFound {
-                module: ModuleId::USER,
-                name: symbol!("y"),
-            }
+        assert_eq!(
+            vm.eval_str("(define x 0) (and #true (set! x 5) x)"),
+            Ok(Val::Int(5))
+        );
+        assert_eq!(
+            vm.eval_str("(define y 0) (and #false (set! y 5)) y"),
+            Ok(Val::Int(0))
         );
     }
 
@@ -705,14 +705,14 @@ mod tests {
     #[test]
     fn or_evaluates_side_effects_only_until_short_circuit() {
         let mut vm = Vm::new();
-        assert_eq!(vm.eval_str("(or #false (define x 5) (1))"), Ok(Val::Nil));
+        assert_eq!(
+            vm.eval_str("(define x 0) (or #false (set! x 5) (1))"),
+            Ok(Val::Nil)
+        );
         assert_eq!(vm.eval_str("x"), Ok(Val::Int(5)));
-        assert_vm_err!(
-            vm.eval_str("(or #true (define y 5)) y"),
-            VmErrorKind::SymbolNotFound {
-                module: ModuleId::USER,
-                name: symbol!("y"),
-            }
+        assert_eq!(
+            vm.eval_str("(define y 0) (or #true (set! y 5)) y"),
+            Ok(Val::Int(0))
         );
     }
 
@@ -1140,7 +1140,7 @@ mod tests {
                 "
                 (define saved (begin))
                 ((lambda (x)
-                   (define saved (lambda () x))
+                   (set! saved (lambda () x))
                    (/ 1 0))
                  42)
                 "
@@ -1448,48 +1448,23 @@ mod tests {
     }
 
     #[test]
-    fn bytecode_function_defines_and_looks_up_in_its_own_module() {
+    fn bytecode_function_looks_up_in_its_own_module() {
         let mut vm = Vm::new();
         let math_mod = ModuleId::internal(symbol!("math"));
 
         vm.eval_str_in(math_mod.clone(), "(define base 100)")
             .unwrap();
-        let setter_and_adder = vm
-            .eval_str_in(
-                math_mod.clone(),
-                "(lambda (v) (define saved (+ base v)) saved)",
-            )
-            .unwrap();
+        let adder = vm.eval_str_in(math_mod, "(lambda (v) (+ base v))").unwrap();
 
-        assert_eq!(vm.eval(setter_and_adder, [Val::Int(23)]), Ok(Val::Int(123)));
-        assert_eq!(
-            vm.module(&math_mod).unwrap().get(symbol!("saved")),
-            Some(Val::Int(123))
-        );
-        assert_eq!(
-            vm.module(&ModuleId::internal(symbol!("user")))
-                .unwrap()
-                .get(symbol!("saved")),
-            None
-        );
+        assert_eq!(vm.eval(adder, [Val::Int(23)]), Ok(Val::Int(123)));
 
         // Also verify calling from another module preserves both modules' scopes.
         let run_math = vm.heap_mut().symbols.intern("run-math");
         vm.module_or_init(&ModuleId::internal(symbol!("user")))
-            .insert(run_math, setter_and_adder);
+            .insert(run_math, adder);
         assert_eq!(
-            vm.eval_str("(define base 1) (define after (run-math 5)) (+ base after)"),
+            vm.eval_str("(define base 1) (+ base (run-math 5))"),
             Ok(Val::Int(106))
-        );
-        assert_eq!(
-            vm.module(&math_mod).unwrap().get(symbol!("saved")),
-            Some(Val::Int(105))
-        );
-        assert_eq!(
-            vm.module(&ModuleId::internal(symbol!("user")))
-                .unwrap()
-                .get(symbol!("after")),
-            Some(Val::Int(105))
         );
     }
 
@@ -1932,7 +1907,11 @@ mod tests {
             "takolisp_import_let_test_{}.tl",
             std::process::id()
         ));
-        std::fs::write(&path, "(let ((base 40)) (define answer (+ base 2)))").unwrap();
+        std::fs::write(
+            &path,
+            "(define answer 0) (let ((base 40)) (set! answer (+ base 2)))",
+        )
+        .unwrap();
 
         let mut vm = Vm::new();
         let import_src = format!(

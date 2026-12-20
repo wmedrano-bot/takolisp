@@ -784,9 +784,9 @@ mod tests {
                 "
                 (import vec)
                 (let ((v (vec)))
-                  (define self-ref (lambda () v))
-                  (vec.push! v self-ref)
-                  (list (= self-ref self-ref) (eq? self-ref self-ref)))
+                  (let ((self-ref (lambda () v)))
+                    (vec.push! v self-ref)
+                    (list (= self-ref self-ref) (eq? self-ref self-ref))))
                 ",
             )
             .unwrap();

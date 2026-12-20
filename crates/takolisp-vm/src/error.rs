@@ -180,6 +180,7 @@ pub enum VmErrorKind {
         module: crate::ModuleId,
         alias: Symbol,
     },
+    DefineNotAtTopLevel,
     ImportNotAtTopLevel,
     ImportAliasConflict {
         alias: Symbol,
@@ -255,6 +256,7 @@ impl VmErrorKind {
                 f.write_str("` in module ")?;
                 module.fmt_with(f, symbols)
             }
+            VmErrorKind::DefineNotAtTopLevel => f.write_str("define is only allowed at top level"),
             VmErrorKind::ImportNotAtTopLevel => f.write_str("import is only allowed at top level"),
             VmErrorKind::ImportAliasConflict {
                 alias,
@@ -322,6 +324,7 @@ impl From<CompilerError> for VmErrorKind {
             CompilerError::ImportNotFound { module, alias } => {
                 VmErrorKind::ImportNotFound { module, alias }
             }
+            CompilerError::DefineNotAtTopLevel => VmErrorKind::DefineNotAtTopLevel,
             CompilerError::ImportNotAtTopLevel => VmErrorKind::ImportNotAtTopLevel,
             CompilerError::ImportAliasConflict {
                 alias,
@@ -638,6 +641,14 @@ mod tests {
     }
 
     #[test]
+    fn define_not_at_top_level_displays_message() {
+        assert_eq!(
+            VmErrorKind::from(CompilerError::DefineNotAtTopLevel).to_string(),
+            "define is only allowed at top level"
+        );
+    }
+
+    #[test]
     fn vm_error_displays_rust_style_stack_trace() {
         let mut vm = Vm::new();
         let math_mod = crate::ModuleId::file("lib/math.tl");
@@ -652,8 +663,7 @@ mod tests {
             .eval_str(
                 "
                 (define (make-caller x)
-                  (define (call) (if x (boom) 0))
-                  call)
+                  (lambda () (if x (boom) 0)))
                 (define (outer) ((lambda () ((make-caller #true)))))
                 (outer)
                 ",
@@ -665,7 +675,7 @@ mod tests {
             "stack trace:\n",
             "  0: #<native-fn />\n",
             "  1: #<fn boom> (lib/math.tl)\n",
-            "  2: #<fn* call> (user)\n",
+            "  2: #<fn*> (user)\n",
             "  3: #<fn> (user)\n",
             "  4: #<fn outer> (user)\n",
             "  5: #<fn> (user)",
