@@ -1,55 +1,50 @@
-;; Pure string, HTML, and list utilities for the Takolisp doc generator.
+;; Pure string, HTML, and vec utilities for the Takolisp doc generator.
 
 (import str)
+(import vec)
 
 (define (escape-html s)
-  (str.replace
-    (str.replace
-      (str.replace
-        (str.replace s "&" "&amp;")
-        "<" "&lt;")
-      ">" "&gt;")
-    "\"" "&quot;"))
-
-(define (filter pred xs)
-  (if (empty? xs)
-      '()
-      (if (pred (first xs))
-          (cons (first xs) (filter pred (rest xs)))
-          (filter pred (rest xs)))))
-
-(define (map-list f xs)
-  (if (empty? xs)
-      '()
-      (cons (f (first xs)) (map-list f (rest xs)))))
+  (set! s (str.replace s "&" "&amp;"))
+  (set! s (str.replace s "<" "&lt;"))
+  (set! s (str.replace s ">" "&gt;"))
+  (set! s (str.replace s "\"" "&quot;"))
+  s)
 
 (define (for-each f xs)
-  (if (not (empty? xs))
-      (begin
-        (f (first xs))
-        (for-each f (rest xs)))))
+  (while (not (empty? xs))
+    (f (first xs))
+    (set! xs (rest xs))))
+
+(define (filter pred xs)
+  (let ((out (vec)))
+    (for-each
+      (lambda (x)
+        (when (pred x)
+          (vec.push! out x)))
+      xs)
+    out))
+
+(define (map f xs)
+  (let ((out (vec)))
+    (for-each
+      (lambda (x)
+        (vec.push! out (f x)))
+      xs)
+    out))
 
 (define (symbol-slug name)
   (if (= name "-")
       "minus"
-      (str.replace
-        (str.replace
-          (str.replace
-            (str.replace
-              (str.replace
-                (str.replace
-                  (str.replace
-                    (str.replace
-                      (str.replace
-                        (str.replace
-                          (str.replace name "!=" "not-eq")
-                          "<=" "lte")
-                        ">=" "gte")
-                      "<" "lt")
-                    ">" "gt")
-                  "=" "eq")
-                "+" "plus")
-              "*" "mul")
-            "/" "div")
-          "?" "-p")
-        "!" "-bang")))
+      (begin
+        (set! name (str.replace name "!=" "not-eq"))
+        (set! name (str.replace name "<=" "lte"))
+        (set! name (str.replace name ">=" "gte"))
+        (set! name (str.replace name "<" "lt"))
+        (set! name (str.replace name ">" "gt"))
+        (set! name (str.replace name "=" "eq"))
+        (set! name (str.replace name "+" "plus"))
+        (set! name (str.replace name "*" "mul"))
+        (set! name (str.replace name "/" "div"))
+        (set! name (str.replace name "?" "-p"))
+        (set! name (str.replace name "!" "-bang"))
+        name)))

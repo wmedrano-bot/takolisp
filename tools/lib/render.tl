@@ -54,7 +54,7 @@
        "  </div>\n"
        "  <p class=\"section-note\">Core syntax handled directly by the compiler rather than bound as functions in <code>global</code>.</p>\n"
        "  <div class=\"entries\">\n"
-       (str.join (util.map-list render-special-form-entry metadata.special-forms) "\n")
+       (str.join (util.map render-special-form-entry metadata.special-forms) "\n")
        "\n  </div>\n"
        "</section>"))
 
@@ -75,7 +75,7 @@
          import-badge
          "  </div>\n"
          "  <div class=\"entries\">\n"
-         (str.join (util.map-list (lambda (sym) (render-binding-entry mod sym)) bindings) "\n")
+         (str.join (util.map (lambda (sym) (render-binding-entry mod sym)) bindings) "\n")
          "\n  </div>\n"
          "</section>")))
 
@@ -114,7 +114,7 @@
                            (render-sidebar-special-forms root-prefix active-key)
                            "\n"
                            (str.join
-                             (util.map-list
+                             (util.map
                                (lambda (mod) (render-sidebar-module mod root-prefix active-key))
                                mods)
                              "\n"))))
@@ -174,7 +174,7 @@
                "      <section class=\"overview-section\">\n"
                "        <h2 class=\"overview-heading\">Built-in Modules</h2>\n"
                "        <div class=\"overview-grid\">\n"
-               (str.join (util.map-list render-module-card mods) "\n")
+               (str.join (util.map render-module-card mods) "\n")
                "\n        </div>\n"
                "      </section>")))
     (render-page "Takolisp Standard Library Reference" "" "index" mods body-html)))
