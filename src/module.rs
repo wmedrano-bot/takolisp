@@ -138,6 +138,10 @@ impl Module {
         self.globals.get(symbol).copied()
     }
 
+    pub fn get_mut(&mut self, symbol: &Symbol) -> Option<&mut Val> {
+        self.globals.get_mut(symbol)
+    }
+
     pub fn insert(&mut self, symbol: Symbol, val: Val) -> Option<Val> {
         self.globals.insert(symbol, val)
     }

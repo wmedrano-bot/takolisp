@@ -27,6 +27,10 @@ pub enum AstKind {
         name: Symbol,
         value: Box<Ast>,
     },
+    Set {
+        name: Symbol,
+        value: Box<Ast>,
+    },
     Lookup {
         module_alias: Option<Symbol>,
         name: Symbol,
@@ -144,6 +148,7 @@ impl AstKind {
                         s if s == Symbol::DEFINE => {
                             return Self::parse_define(rest, span, module, heap);
                         }
+                        s if s == Symbol::SET => return Self::parse_set(rest, span, module, heap),
                         s if s == Symbol::IF => {
                             return Self::parse_if(rest, span, module, heap);
                         }
@@ -183,7 +188,6 @@ impl AstKind {
             }
         }
     }
-
     fn parse_define(
         args: &[SExpr],
         span: Span,
@@ -243,6 +247,35 @@ impl AstKind {
                 span: target.span,
             }),
         }
+    }
+
+    fn parse_set(
+        args: &[SExpr],
+        span: Span,
+        module: &ModuleId,
+        heap: &mut Heap,
+    ) -> Result<AstKind, AstBuilderError> {
+        let [name_expr, value_expr] = args else {
+            std::hint::cold_path();
+            return Err(AstBuilderError {
+                kind: AstBuilderErrorKind::InvalidArgCount {
+                    expected: "2",
+                    actual: args.len(),
+                },
+                span,
+            });
+        };
+        let SExprKind::Ident(name) = name_expr.kind else {
+            std::hint::cold_path();
+            return Err(AstBuilderError {
+                kind: AstBuilderErrorKind::InvalidSetTarget,
+                span: name_expr.span,
+            });
+        };
+        Ok(AstKind::Set {
+            name,
+            value: Box::new(Ast::from_sexpr(value_expr, module, heap)?),
+        })
     }
 
     fn parse_if(
@@ -636,6 +669,7 @@ pub enum AstBuilderErrorKind {
     InvalidLambdaParameters,
     InvalidLetBindings,
     InvalidDefineTarget,
+    InvalidSetTarget,
     InvalidImport,
     InvalidLookup,
     HeapOverflow,
@@ -658,6 +692,7 @@ impl std::fmt::Display for AstBuilderErrorKind {
             Self::InvalidLambdaParameters => f.write_str("invalid lambda parameters"),
             Self::InvalidLetBindings => f.write_str("invalid let bindings"),
             Self::InvalidDefineTarget => f.write_str("invalid define target"),
+            Self::InvalidSetTarget => f.write_str("invalid set! target"),
             Self::InvalidImport => {
                 f.write_str("invalid import, expected (import \"path\"|module [as alias])")
             }
@@ -1335,6 +1370,69 @@ mod tests {
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidDefineTarget,
                 span: (9..12).into(),
+            })
+        );
+    }
+
+    #[test]
+    fn set_parsed_as_set_node() {
+        assert_eq!(
+            Ast::parse_in(ModuleId::USER, "(set! x 1)", &mut Heap::default()),
+            Ok(Ast {
+                kind: AstKind::Set {
+                    name: symbol!("x"),
+                    value: Box::new(Ast {
+                        kind: AstKind::Const(Val::Int(1)),
+                        span: (8..9).into(),
+                    }),
+                },
+                span: (0..10).into(),
+            })
+        );
+    }
+
+    #[test]
+    fn set_wrong_arg_count_is_error() {
+        for (source, actual) in [("(set!)", 0), ("(set! x)", 1), ("(set! x 1 2)", 3)] {
+            assert_eq!(
+                Ast::parse_in(ModuleId::USER, source, &mut Heap::default()),
+                Err(AstBuilderError {
+                    kind: AstBuilderErrorKind::InvalidArgCount {
+                        expected: "2",
+                        actual,
+                    },
+                    span: (0..source.len()).into(),
+                }),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn set_non_symbol_target_is_error() {
+        for (source, span) in [
+            ("(set! 1 2)", 6..7),
+            ("(set! () 1)", 6..8),
+            ("(set! (x) 1)", 6..9),
+        ] {
+            assert_eq!(
+                Ast::parse_in(ModuleId::USER, source, &mut Heap::default()),
+                Err(AstBuilderError {
+                    kind: AstBuilderErrorKind::InvalidSetTarget,
+                    span: span.into(),
+                }),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn set_qualified_name_is_error() {
+        assert_eq!(
+            Ast::parse_in(ModuleId::USER, "(set! m.x 1)", &mut Heap::default()),
+            Err(AstBuilderError {
+                kind: AstBuilderErrorKind::InvalidSetTarget,
+                span: (6..9).into(),
             })
         );
     }

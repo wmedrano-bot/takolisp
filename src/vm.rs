@@ -245,6 +245,31 @@ impl Vm {
                         .ok_or_else(|| VmErrorKind::ModuleNotFound(call_frame.module_id.clone()))?
                         .insert(*sym, val);
                 }
+                Instruction::Set(sym) => {
+                    let stack_top = self.stack.last_mut().ok_or_else(|| {
+                        std::hint::cold_path();
+                        VmErrorKind::StackUnderflow
+                    })?;
+                    let val = std::mem::replace(stack_top, Val::Nil);
+                    let dst = self
+                        .heap
+                        .modules
+                        .get_mut(&call_frame.module_id)
+                        .ok_or_else(|| {
+                            std::hint::cold_path();
+                            VmErrorKind::ModuleNotFound(call_frame.module_id.clone())
+                        })?
+                        .get_mut(sym)
+                        .filter(|v| !matches!(**v, Val::Undefined))
+                        .ok_or_else(|| {
+                            std::hint::cold_path();
+                            VmErrorKind::SymbolNotFound {
+                                module: call_frame.module_id.clone(),
+                                name: *sym,
+                            }
+                        })?;
+                    *dst = val;
+                }
                 Instruction::SetLocal(idx) => {
                     let val = self.stack.pop().ok_or_else(|| {
                         std::hint::cold_path();
@@ -298,6 +323,34 @@ impl Vm {
                         Upvalue::Closed(val) => *val,
                     };
                     self.stack.push(val);
+                }
+                Instruction::SetUpvalue(idx) => {
+                    let stack_top = self.stack.last_mut().ok_or_else(|| {
+                        std::hint::cold_path();
+                        VmErrorKind::StackUnderflow
+                    })?;
+                    let val = std::mem::replace(stack_top, Val::Nil);
+
+                    let Val::ClosureFunction(closure_handle) = call_frame.func_val else {
+                        std::hint::cold_path();
+                        return Err(VmErrorKind::StackUnderflow);
+                    };
+                    let closure = self.heap.closure_functions.get(closure_handle)?;
+                    let upvalue_handle = *closure.upvalues.get(*idx).ok_or_else(|| {
+                        std::hint::cold_path();
+                        VmErrorKind::StackUnderflow
+                    })?;
+                    let upvalue = self.heap.upvalues.get_mut(upvalue_handle)?;
+                    match upvalue {
+                        Upvalue::Open(idx) => {
+                            let dst = self.stack.get_mut(*idx).ok_or_else(|| {
+                                std::hint::cold_path();
+                                VmErrorKind::StackUnderflow
+                            })?;
+                            *dst = val;
+                        }
+                        Upvalue::Closed(dst) => *dst = val,
+                    };
                 }
                 Instruction::Eval(n) => {
                     let n = *n;
@@ -2098,5 +2151,152 @@ mod tests {
         assert_eq!(nested.formatted(vm.heap()).to_string(), "(quote x)");
         let inner = vm.eval_str("'(a 'b)").unwrap();
         assert_eq!(inner.formatted(vm.heap()).to_string(), "(a (quote b))");
+    }
+
+    #[test]
+    fn set_updates_existing_module_binding_and_returns_nil() {
+        let mut vm = Vm::new();
+        vm.eval_str("(define x 1)").unwrap();
+        assert_eq!(vm.eval_str("(set! x 2)"), Ok(Val::Nil));
+        assert_eq!(vm.eval_str("x"), Ok(Val::Int(2)));
+    }
+
+    #[test]
+    fn set_on_undefined_symbol_returns_symbol_not_found() {
+        let mut vm = Vm::new();
+        assert_vm_err!(
+            vm.eval_str("(set! missing 1)"),
+            VmErrorKind::SymbolNotFound {
+                module: ModuleId::USER,
+                name: symbol!("missing"),
+            }
+        );
+    }
+
+    #[test]
+    fn set_on_uninitialized_define_returns_symbol_not_found() {
+        let mut vm = Vm::new();
+        assert_vm_err!(
+            vm.eval_str("(set! x 1) (define x 2)"),
+            VmErrorKind::SymbolNotFound {
+                module: ModuleId::USER,
+                name: symbol!("x"),
+            }
+        );
+    }
+
+    #[test]
+    fn set_on_global_builtin_returns_symbol_not_found_without_mutating_global() {
+        let mut vm = Vm::new();
+        assert_vm_err!(
+            vm.eval_str("(set! + 1)"),
+            VmErrorKind::SymbolNotFound {
+                module: ModuleId::USER,
+                name: symbol!("+"),
+            }
+        );
+        assert_eq!(vm.eval_str("(+ 1 2)"), Ok(Val::Int(3)));
+    }
+
+    #[test]
+    fn set_inside_function_mutates_defining_module_not_caller_module() {
+        let mut vm = Vm::new();
+        let mod_a = ModuleId::internal(symbol!("mod_a"));
+        vm.eval_str_in(mod_a.clone(), "(define x 1)").unwrap();
+        let set_x = vm
+            .eval_str_in(mod_a.clone(), "(lambda (v) (set! x v))")
+            .unwrap();
+        let set_x_sym = vm.heap_mut().symbols.intern("set-x");
+        vm.module_or_init(&ModuleId::USER).insert(set_x_sym, set_x);
+
+        assert_eq!(
+            vm.eval_str("(define x 100) (set-x 42) x"),
+            Ok(Val::Int(100))
+        );
+        assert_eq!(
+            vm.module(&mod_a).unwrap().get(&symbol!("x")),
+            Some(Val::Int(42))
+        );
+    }
+
+    #[test]
+    fn set_updates_local_parameter() {
+        let mut vm = Vm::new();
+        assert_eq!(
+            vm.eval_str("((lambda (x) (set! x 10) x) 1)"),
+            Ok(Val::Int(10))
+        );
+    }
+
+    #[test]
+    fn set_in_while_loop_mutates_local_without_corrupting_stack() {
+        let mut vm = Vm::new();
+        assert_eq!(
+            vm.eval_str(
+                "
+                (let ((i 0) (sum 0))
+                  (while (< i 5)
+                    (set! i (+ i 1))
+                    (set! sum (+ sum i)))
+                  sum)
+                "
+            ),
+            Ok(Val::Int(15))
+        );
+    }
+
+    #[test]
+    fn set_on_local_in_tail_position_returns_nil() {
+        let mut vm = Vm::new();
+        assert_eq!(vm.eval_str("((lambda (x) (set! x 42)) 1)"), Ok(Val::Nil));
+    }
+
+    #[test]
+    fn set_on_open_upvalue_mutates_enclosing_local() {
+        let mut vm = Vm::new();
+        assert_eq!(
+            vm.eval_str("((lambda (x) ((lambda () (set! x 99))) x) 1)"),
+            Ok(Val::Int(99))
+        );
+    }
+
+    #[test]
+    fn set_on_closed_upvalue_persists_across_closure_calls() {
+        let mut vm = Vm::new();
+        let res = vm
+            .eval_str(
+                "
+                (define (make-counter start)
+                  (let ((n start))
+                    (lambda ()
+                      (set! n (+ n 1))
+                      n)))
+                (define c (make-counter 10))
+                (list (c) (c) (c))
+                ",
+            )
+            .unwrap();
+        assert_eq!(res.formatted(vm.heap()).to_string(), "(11 12 13)");
+    }
+
+    #[test]
+    fn set_on_shared_upvalue_is_visible_to_sibling_closures() {
+        let mut vm = Vm::new();
+        assert_eq!(
+            vm.eval_str(
+                "
+                (define (make-cell init)
+                  (let ((val init))
+                    (list (lambda () val)
+                          (lambda (v) (set! val v)))))
+                (define cell (make-cell 1))
+                (define get (car cell))
+                (define put (car (cdr cell)))
+                (put 42)
+                (get)
+                "
+            ),
+            Ok(Val::Int(42))
+        );
     }
 }

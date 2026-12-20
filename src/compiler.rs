@@ -186,9 +186,12 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    // Create `self.module` if needed and validate that that the expression occurs in the right
+    // place.
     fn prepare_module(&mut self, ast: &Ast, is_top_level: bool) -> Result<(), CompilerError> {
         match &ast.kind {
             AstKind::Define { name, value } => {
+                // TODO: Drop support for non top-level define.
                 let current_module = self
                     .heap
                     .modules
@@ -197,6 +200,9 @@ impl<'a> Compiler<'a> {
                 if current_module.get(name).is_none() {
                     current_module.insert(*name, Val::Undefined);
                 }
+                self.prepare_module(value, false)?;
+            }
+            AstKind::Set { name: _, value } => {
                 self.prepare_module(value, false)?;
             }
             AstKind::Import { module, alias } => {
@@ -338,8 +344,9 @@ impl<'a> Compiler<'a> {
                 self.compile_one(value, false)?;
                 self.push(Instruction::Define(*name));
             }
+            AstKind::Set { name, value } => self.compile_set(*name, value)?,
             AstKind::Lookup { module_alias, name } => {
-                self.compile_lookup(module_alias.as_ref(), name)?
+                self.compile_lookup(module_alias.as_ref(), name)?;
             }
             AstKind::Lambda {
                 name,
@@ -366,6 +373,31 @@ impl<'a> Compiler<'a> {
             self.compile_one(arg, false)?;
         }
         self.push(Instruction::Eval(args.len()));
+        Ok(())
+    }
+
+    fn compile_set(&mut self, name: Symbol, value: &Ast) -> Result<(), CompilerError> {
+        self.compile_one(value, false)?;
+        // 1. Local variables
+        if let Some(idx) = self.current_scope().find_local(&name) {
+            self.push(Instruction::SetLocal(idx));
+            self.push(Instruction::PushConst(Val::Nil));
+            return Ok(());
+        }
+
+        // 2. Enclosing lexical scope (closure capture)
+        let scope_idx = self.scopes.len() - 1;
+        if let Some(upvalue_idx) = self.resolve_capture(scope_idx, &name) {
+            self.push(Instruction::SetUpvalue(upvalue_idx));
+            return Ok(());
+        }
+
+        // 3. Set in local module.
+        if !self.heap.modules.contains_key(&self.module) {
+            std::hint::cold_path();
+            return Err(CompilerError::ModuleNotFound(self.module.clone()));
+        }
+        self.push(Instruction::Set(name));
         Ok(())
     }
 
@@ -1935,5 +1967,92 @@ mod tests {
             collect_closures(&bytecode, &heap),
             vec![(None, vec![UpvalueSource::Local(0)])]
         );
+    }
+
+    #[test]
+    fn set_on_module_symbol_emits_set_instruction() {
+        let mut heap = Heap::default();
+        let expr = Ast::parse_in(ModuleId::USER, "(set! x 1)", &mut heap).unwrap();
+        let instructions = Compiler::for_module(ModuleId::USER, &mut heap)
+            .compile_to_instructions(&expr)
+            .unwrap();
+        assert_eq!(
+            instructions,
+            vec![
+                Instruction::PushConst(Val::Int(1)),
+                Instruction::Set(symbol!("x")),
+                Instruction::Return,
+            ]
+        );
+    }
+
+    #[test]
+    fn set_on_local_variable_emits_set_local_and_nil() {
+        let mut heap = Heap::default();
+        let expr = Ast::parse_in(ModuleId::USER, "(set! b 1)", &mut heap).unwrap();
+        let instructions =
+            Compiler::new(ModuleId::USER, &mut heap, vec![symbol!("a"), symbol!("b")])
+                .compile_to_instructions(&expr)
+                .unwrap();
+        assert_eq!(
+            instructions,
+            vec![
+                Instruction::PushConst(Val::Int(1)),
+                Instruction::SetLocal(1),
+                Instruction::PushConst(Val::Nil),
+                Instruction::Return,
+            ]
+        );
+    }
+
+    #[test]
+    fn set_on_captured_variable_emits_set_upvalue_and_records_capture() {
+        let mut heap = Heap::default();
+        let expr = Ast::parse_in(
+            ModuleId::USER,
+            "(lambda (x) (lambda () (set! x 2)))",
+            &mut heap,
+        )
+        .unwrap();
+        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+            .compile(&expr)
+            .unwrap();
+        let [
+            Instruction::PushConst(Val::BytecodeFunction(outer_handle)),
+            Instruction::Return,
+        ] = bytecode.instructions().as_ref()
+        else {
+            panic!(
+                "expected outer bytecode function: {:?}",
+                bytecode.instructions()
+            );
+        };
+        let outer = heap.bytecode_functions.get(*outer_handle).unwrap();
+        let [Instruction::MakeClosure(inner_handle), Instruction::Return] =
+            outer.instructions().as_ref()
+        else {
+            panic!(
+                "expected MakeClosure in outer body: {:?}",
+                outer.instructions()
+            );
+        };
+        let inner = heap.bytecode_functions.get(*inner_handle).unwrap();
+        assert_eq!(inner.captures(), &[UpvalueSource::Local(0)]);
+        assert_eq!(
+            inner.instructions().as_ref(),
+            &[
+                Instruction::PushConst(Val::Int(2)),
+                Instruction::SetUpvalue(0),
+                Instruction::Return,
+            ]
+        );
+    }
+
+    #[test]
+    fn set_with_nested_import_returns_import_not_at_top_level_error() {
+        let mut heap = Heap::default();
+        let expr = Ast::parse_in(ModuleId::USER, "(set! x (import vec))", &mut heap).unwrap();
+        let res = Compiler::for_module(ModuleId::USER, &mut heap).compile_to_instructions(&expr);
+        assert_eq!(res, Err(CompilerError::ImportNotAtTopLevel));
     }
 }

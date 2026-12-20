@@ -33,6 +33,9 @@
     (list "quote"
           "(quote datum) / 'datum"
           "Return datum unevaluated as a literal value (symbol, list, or constant).")
+    (list "set!"
+          "(set! name expr)"
+          "Mutate an existing local, captured, or current-module binding to the value of expr. Always returns nil.")
     (list "while"
           "(while pred body ...)"
           "Repeatedly evaluate pred; while truthy (anything other than #false), evaluate body expressions in sequence. Always returns nil.")))

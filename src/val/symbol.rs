@@ -81,6 +81,7 @@ impl Symbol {
     pub const LET: Symbol = symbol!("let");
     pub const OR: Symbol = symbol!("or");
     pub const QUOTE: Symbol = symbol!("quote");
+    pub const SET: Symbol = symbol!("set!");
     pub const WHILE: Symbol = symbol!("while");
 
     // Type names returned by `type-of`

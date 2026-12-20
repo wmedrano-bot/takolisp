@@ -177,10 +177,12 @@ impl MarkState {
                             Instruction::PushConst(val) => self.mark(heap, *val),
                             Instruction::MakeClosure(handle) => self.mark_bytecode(heap, *handle),
                             Instruction::Define(_)
+                            | Instruction::Set(_)
                             | Instruction::SetLocal(_)
                             | Instruction::Lookup(_, _)
                             | Instruction::LookupLocal(_)
                             | Instruction::LookupUpvalue(_)
+                            | Instruction::SetUpvalue(_)
                             | Instruction::Eval(_)
                             | Instruction::Pop(_)
                             | Instruction::Jump(_)

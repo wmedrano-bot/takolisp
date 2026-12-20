@@ -191,10 +191,12 @@ impl BytecodeFunctionBuilder {
 pub enum Instruction {
     PushConst(Val),
     Define(Symbol),
+    Set(Symbol),
     SetLocal(usize),
     Lookup(ModuleId, Symbol),
     LookupLocal(usize),
     LookupUpvalue(usize),
+    SetUpvalue(usize),
     Eval(usize),
     Pop(usize),
     Jump(isize),
