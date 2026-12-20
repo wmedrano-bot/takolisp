@@ -44,6 +44,10 @@ pub enum AstKind {
         then_branch: Box<Ast>,
         else_branch: Option<Box<Ast>>,
     },
+    When {
+        pred: Box<Ast>,
+        body: Vec<Ast>,
+    },
     While {
         pred: Box<Ast>,
         body: Vec<Ast>,
@@ -172,6 +176,9 @@ impl AstKind {
                         }
                         s if s == Symbol::QUOTE => {
                             return Self::parse_quote(rest, span, heap);
+                        }
+                        s if s == Symbol::WHEN => {
+                            return Self::parse_when(rest, span, module, heap);
                         }
                         s if s == Symbol::WHILE => {
                             return Self::parse_while(rest, span, module, heap);
@@ -302,6 +309,33 @@ impl AstKind {
                 },
                 span,
             }),
+        }
+    }
+
+    fn parse_when(
+        args: &[SExpr],
+        span: Span,
+        module: &ModuleId,
+        heap: &mut Heap,
+    ) -> Result<AstKind, AstBuilderError> {
+        match args {
+            [pred, body @ ..] => Ok(AstKind::When {
+                pred: Box::new(Ast::from_sexpr(pred, module, heap)?),
+                body: body
+                    .iter()
+                    .map(|expr| Ast::from_sexpr(expr, module, heap))
+                    .collect::<Result<Vec<_>, _>>()?,
+            }),
+            [] => {
+                std::hint::cold_path();
+                Err(AstBuilderError {
+                    kind: AstBuilderErrorKind::InvalidArgCount {
+                        expected: "1 or more",
+                        actual: args.len(),
+                    },
+                    span,
+                })
+            }
         }
     }
 
@@ -2038,6 +2072,63 @@ mod tests {
             Err(AstBuilderError {
                 kind: AstBuilderErrorKind::UnterminatedQuote,
                 span: (3..4).into(),
+            })
+        );
+    }
+
+    #[test]
+    fn when_without_pred_is_error() {
+        assert_eq!(
+            Ast::parse_in(ModuleId::USER, "(when)", &mut Heap::default()),
+            Err(AstBuilderError {
+                kind: AstBuilderErrorKind::InvalidArgCount {
+                    expected: "1 or more",
+                    actual: 0,
+                },
+                span: (0..6).into(),
+            })
+        );
+    }
+
+    #[test]
+    fn when_without_body_is_parsed() {
+        assert_eq!(
+            Ast::parse_in(ModuleId::USER, "(when #true)", &mut Heap::default()),
+            Ok(Ast {
+                span: (0..12).into(),
+                kind: AstKind::When {
+                    pred: Box::new(Ast {
+                        span: (6..11).into(),
+                        kind: AstKind::Const(Val::Bool(true)),
+                    }),
+                    body: vec![],
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn when_with_body_is_parsed() {
+        assert_eq!(
+            Ast::parse_in(ModuleId::USER, "(when #true 1 2)", &mut Heap::default()),
+            Ok(Ast {
+                span: (0..16).into(),
+                kind: AstKind::When {
+                    pred: Box::new(Ast {
+                        span: (6..11).into(),
+                        kind: AstKind::Const(Val::Bool(true)),
+                    }),
+                    body: vec![
+                        Ast {
+                            span: (12..13).into(),
+                            kind: AstKind::Const(Val::Int(1)),
+                        },
+                        Ast {
+                            span: (14..15).into(),
+                            kind: AstKind::Const(Val::Int(2)),
+                        },
+                    ],
+                },
             })
         );
     }

@@ -36,6 +36,9 @@
     (list "set!"
           "(set! name expr)"
           "Mutate an existing local, captured, or current-module binding to the value of expr. Always returns nil.")
+    (list "when"
+          "(when pred expr ...)"
+          "Evaluate pred; if truthy (anything other than #false), evaluate expr ... in sequence and return the value of the last expression (or nil if none are given). Otherwise skip the body and return nil.")
     (list "while"
           "(while pred body ...)"
           "Repeatedly evaluate pred; while truthy (anything other than #false), evaluate body expressions in sequence. Always returns nil.")))

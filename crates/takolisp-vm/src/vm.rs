@@ -2297,4 +2297,78 @@ mod tests {
             Ok(Val::Int(42))
         );
     }
+
+    #[test]
+    fn when_with_truthy_pred_evaluates_body_in_order_and_returns_last() {
+        let mut vm = Vm::new();
+        assert_eq!(
+            vm.eval_str(
+                "
+                (define log '())
+                (define res
+                  (when #true
+                    (set! log (cons 1 log))
+                    (set! log (cons 2 log))
+                    42))
+                (list res log)
+                "
+            )
+            .unwrap()
+            .formatted(vm.heap())
+            .to_string(),
+            "(42 (2 1))"
+        );
+        assert_eq!(vm.eval_str("(when 0 1)"), Ok(Val::Int(1)));
+        assert_eq!(vm.eval_str("(when '() 1)"), Ok(Val::Int(1)));
+    }
+
+    #[test]
+    fn when_with_false_pred_skips_body_and_returns_nil() {
+        let mut vm = Vm::new();
+        assert_eq!(vm.eval_str("(when #false (1))"), Ok(Val::Nil));
+        assert_eq!(
+            vm.eval_str(
+                "
+                (define x 1)
+                (define res (when #false (set! x 2) 99))
+                (list res x)
+                "
+            )
+            .unwrap()
+            .formatted(vm.heap())
+            .to_string(),
+            "(nil 1)"
+        );
+    }
+
+    #[test]
+    fn when_with_empty_body_evaluates_pred_and_returns_nil() {
+        let mut vm = Vm::new();
+        assert_eq!(
+            vm.eval_str(
+                "
+                (define ran #false)
+                (define res (when (begin (set! ran #true) #true)))
+                (list res ran)
+                "
+            )
+            .unwrap()
+            .formatted(vm.heap())
+            .to_string(),
+            "(nil #true)"
+        );
+    }
+
+    #[test]
+    fn when_in_non_tail_position_preserves_result() {
+        let mut vm = Vm::new();
+        assert_eq!(vm.eval_str("(+ (when #true 1 2) 10)"), Ok(Val::Int(12)));
+        assert_eq!(
+            vm.eval_str("(list (when #false 1) (when #true 2))")
+                .unwrap()
+                .formatted(vm.heap())
+                .to_string(),
+            "(nil 2)"
+        );
+    }
 }

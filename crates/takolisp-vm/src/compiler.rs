@@ -257,7 +257,7 @@ impl<'a> Compiler<'a> {
                     self.prepare_module(else_branch, false)?;
                 }
             }
-            AstKind::While { pred, body } => {
+            AstKind::When { pred, body } | AstKind::While { pred, body } => {
                 self.prepare_module(pred, false)?;
                 for expr in body {
                     self.prepare_module(expr, false)?;
@@ -329,6 +329,10 @@ impl<'a> Compiler<'a> {
                 else_branch,
             } => {
                 self.compile_if(pred, then_branch, else_branch.as_deref(), tail_call)?;
+                return Ok(());
+            }
+            AstKind::When { pred, body } => {
+                self.compile_when(pred, body, tail_call)?;
                 return Ok(());
             }
             AstKind::While { pred, body } => self.compile_while(pred, body)?,
@@ -546,6 +550,54 @@ impl<'a> Compiler<'a> {
             span: (0..0).into(),
         };
         self.compile_one(else_branch.unwrap_or(&nil_else), tail_call)?;
+
+        // Jump offsets are relative to the instruction after the jump.
+        let end = self.current_scope().instructions.len();
+        self.current_scope_mut().instructions[else_jump_idx] =
+            Instruction::JumpIfNot(else_start - else_jump_idx - 1);
+        if !tail_call {
+            let end_jump_offset = end as isize - end_jump_idx as isize - 1;
+            self.current_scope_mut().instructions[end_jump_idx] =
+                Instruction::Jump(end_jump_offset);
+        }
+        Ok(())
+    }
+
+    fn compile_when(
+        &mut self,
+        pred: &Ast,
+        body: &[Ast],
+        tail_call: bool,
+    ) -> Result<(), CompilerError> {
+        if body.is_empty() {
+            self.compile_one(pred, false)?;
+            if !tail_call {
+                self.push(Instruction::Pop(1));
+            }
+            self.push(Instruction::PushConst(Val::Nil));
+            if tail_call {
+                self.push(Instruction::Return);
+            }
+            return Ok(());
+        }
+
+        // Predicate
+        self.compile_one(pred, false)?;
+        let else_jump_idx = self.push(Instruction::JumpIfNot(0));
+
+        // Body
+        self.compile_begin(body, tail_call)?;
+        let end_jump_idx = self.current_scope().instructions.len();
+        if !tail_call {
+            self.push(Instruction::Jump(0));
+        }
+        let else_start = self.current_scope().instructions.len();
+
+        // False branch returns nil
+        self.push(Instruction::PushConst(Val::Nil));
+        if tail_call {
+            self.push(Instruction::Return);
+        }
 
         // Jump offsets are relative to the instruction after the jump.
         let end = self.current_scope().instructions.len();
@@ -2059,5 +2111,87 @@ mod tests {
         let expr = Ast::parse_in(ModuleId::USER, "(set! x (import vec))", &mut heap).unwrap();
         let res = Compiler::for_module(ModuleId::USER, &mut heap).compile(&expr);
         assert_eq!(res, Err(CompilerError::ImportNotAtTopLevel));
+    }
+
+    #[test]
+    fn when_without_body_in_tail_position_discards_pred_and_returns_nil() {
+        let mut heap = Heap::default();
+        let expr = Ast::parse_in(ModuleId::USER, "(when 1)", &mut heap).unwrap();
+        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+            .compile(&expr)
+            .unwrap();
+        assert_eq!(
+            bytecode.instructions().as_ref(),
+            &[
+                Instruction::PushConst(Val::Int(1)),
+                Instruction::PushConst(Val::Nil),
+                Instruction::Return,
+            ]
+        );
+    }
+
+    #[test]
+    fn when_without_body_in_non_tail_position_pops_pred_and_pushes_nil() {
+        let mut heap = Heap::default();
+        let expr = Ast::parse_in(ModuleId::USER, "(f (when 1))", &mut heap).unwrap();
+        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+            .compile(&expr)
+            .unwrap();
+        assert_eq!(
+            bytecode.instructions().as_ref(),
+            &[
+                Instruction::Lookup(ModuleId::USER, symbol!("f")),
+                Instruction::PushConst(Val::Int(1)),
+                Instruction::Pop(1),
+                Instruction::PushConst(Val::Nil),
+                Instruction::Eval(1),
+                Instruction::Return,
+            ]
+        );
+    }
+
+    #[test]
+    fn tail_when_returns_from_body_and_nil_branch() {
+        let mut heap = Heap::default();
+        let expr = Ast::parse_in(ModuleId::USER, "(when #true 1 2)", &mut heap).unwrap();
+        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+            .compile(&expr)
+            .unwrap();
+        assert_eq!(
+            bytecode.instructions().as_ref(),
+            &[
+                Instruction::PushConst(Val::Bool(true)),
+                Instruction::JumpIfNot(3),
+                Instruction::PushConst(Val::Int(1)),
+                Instruction::PushConst(Val::Int(2)),
+                Instruction::Return,
+                Instruction::PushConst(Val::Nil),
+                Instruction::Return,
+            ]
+        );
+    }
+
+    #[test]
+    fn non_tail_when_jumps_over_nil_branch_after_body() {
+        let mut heap = Heap::default();
+        let expr = Ast::parse_in(ModuleId::USER, "(f (when #true 1 2))", &mut heap).unwrap();
+        let bytecode = Compiler::for_module(ModuleId::USER, &mut heap)
+            .compile(&expr)
+            .unwrap();
+        assert_eq!(
+            bytecode.instructions().as_ref(),
+            &[
+                Instruction::Lookup(ModuleId::USER, symbol!("f")),
+                Instruction::PushConst(Val::Bool(true)),
+                Instruction::JumpIfNot(4),
+                Instruction::PushConst(Val::Int(1)),
+                Instruction::Pop(1),
+                Instruction::PushConst(Val::Int(2)),
+                Instruction::Jump(1),
+                Instruction::PushConst(Val::Nil),
+                Instruction::Eval(1),
+                Instruction::Return,
+            ]
+        );
     }
 }
