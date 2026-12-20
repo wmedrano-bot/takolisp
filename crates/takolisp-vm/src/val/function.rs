@@ -110,11 +110,11 @@ impl ClosureFunction {
         bytecode: Handle<BytecodeFunction>,
         bytecode_functions: &Slab<BytecodeFunction>,
         closures: &Slab<ClosureFunction>,
-        upvalues: &mut Slab<Upvalue>,
+        upvalue_slab: &mut Slab<Upvalue>,
         call_frame: &mut CallFrame,
         stack_len: usize,
     ) -> Result<ClosureFunction, VmErrorKind> {
-        let local_upvalues: &[Handle<Upvalue>] = match call_frame.func_val {
+        let enclosing_upvalues: &[Handle<Upvalue>] = match call_frame.func_val {
             Val::ClosureFunction(closure_handle) => closures
                 .get(closure_handle)
                 .map(|closure| -> &[Handle<Upvalue>] { &closure.upvalues })
@@ -134,12 +134,14 @@ impl ClosureFunction {
                             std::hint::cold_path();
                             VmErrorKind::StackUnderflow
                         })?;
-                    Ok(call_frame.open_upvalues.open(absolute_idx, upvalues)?)
+                    Ok(call_frame.open_upvalues.open(absolute_idx, upvalue_slab)?)
                 }
-                UpvalueSource::Capture(idx) => local_upvalues.get(*idx).cloned().ok_or_else(|| {
-                    std::hint::cold_path();
-                    VmErrorKind::StackUnderflow
-                }),
+                UpvalueSource::Capture(idx) => {
+                    enclosing_upvalues.get(*idx).cloned().ok_or_else(|| {
+                        std::hint::cold_path();
+                        VmErrorKind::StackUnderflow
+                    })
+                }
             })
             .collect::<Result<Box<[_]>, VmErrorKind>>()?;
         Ok(ClosureFunction { bytecode, upvalues })

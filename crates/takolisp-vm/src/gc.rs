@@ -175,7 +175,9 @@ impl MarkState {
                     for instruction in bytecode_function.instructions().iter() {
                         match instruction {
                             Instruction::PushConst(val) => self.mark(heap, *val),
-                            Instruction::MakeClosure(handle) => self.mark_bytecode(heap, *handle),
+                            Instruction::MakeClosure(nested_bytecode) => {
+                                self.mark_bytecode(heap, *nested_bytecode)
+                            }
                             Instruction::Define(_)
                             | Instruction::Set(_)
                             | Instruction::SetLocal(_)
@@ -284,29 +286,35 @@ mod tests {
     #[test]
     fn unreachable_objects_are_collected() {
         let mut vm = Vm::default();
-        let str_h = alloc_str(&mut vm, "dead");
-        let pair_h = vm
+        let str_handle = alloc_str(&mut vm, "dead");
+        let pair_handle = vm
             .heap
             .pairs
             .insert(Pair::new(Val::Int(1), Val::Nil))
             .unwrap();
-        let vec_h = vm.heap.vecs.insert(vec![Val::Int(2)]).unwrap();
-        let bc_h = alloc_bytecode(&mut vm, vec![Instruction::Return]);
-        let upval_h = vm
+        let vec_handle = vm.heap.vecs.insert(vec![Val::Int(2)]).unwrap();
+        let bytecode_handle = alloc_bytecode(&mut vm, vec![Instruction::Return]);
+        let upval_handle = vm
             .heap
             .upvalues
             .insert(Upvalue::Closed(Val::Int(3)))
             .unwrap();
-        let closure_h = alloc_closure(&mut vm, bc_h, vec![upval_h]);
+        let closure_handle = alloc_closure(&mut vm, bytecode_handle, vec![upval_handle]);
 
         GarbageCollector::new(&mut vm).sweep();
 
-        assert_eq!(vm.heap.strings.get(str_h), Err(InvalidHandle));
-        assert_eq!(vm.heap.pairs.get(pair_h), Err(InvalidHandle));
-        assert_eq!(vm.heap.vecs.get(vec_h), Err(InvalidHandle));
-        assert_eq!(vm.heap.bytecode_functions.get(bc_h), Err(InvalidHandle));
-        assert_eq!(vm.heap.closure_functions.get(closure_h), Err(InvalidHandle));
-        assert!(vm.heap.upvalues.get(upval_h).is_err());
+        assert_eq!(vm.heap.strings.get(str_handle), Err(InvalidHandle));
+        assert_eq!(vm.heap.pairs.get(pair_handle), Err(InvalidHandle));
+        assert_eq!(vm.heap.vecs.get(vec_handle), Err(InvalidHandle));
+        assert_eq!(
+            vm.heap.bytecode_functions.get(bytecode_handle),
+            Err(InvalidHandle)
+        );
+        assert_eq!(
+            vm.heap.closure_functions.get(closure_handle),
+            Err(InvalidHandle)
+        );
+        assert!(vm.heap.upvalues.get(upval_handle).is_err());
     }
 
     #[test]
@@ -449,9 +457,9 @@ mod tests {
 
         for i in 0..25 {
             elements.push(Val::Int(i));
-            let s = alloc_str(&mut vm, &format!("item-{i}"));
-            live_strings.push(s);
-            elements.push(Val::String(s));
+            let item_str = alloc_str(&mut vm, &format!("item-{i}"));
+            live_strings.push(item_str);
+            elements.push(Val::String(item_str));
         }
         let nested_str = alloc_str(&mut vm, "nested");
         let nested_pair = vm
@@ -471,8 +479,8 @@ mod tests {
         GarbageCollector::new(&mut vm).sweep();
 
         assert!(vm.heap.vecs.get(live_vec).is_ok());
-        for s in live_strings {
-            assert!(vm.heap.strings.get(s).is_ok());
+        for item_str in live_strings {
+            assert!(vm.heap.strings.get(item_str).is_ok());
         }
         assert!(vm.heap.pairs.get(nested_pair).is_ok());
         assert!(vm.heap.strings.get(nested_str).is_ok());
@@ -529,7 +537,7 @@ mod tests {
     fn closure_retains_bytecode_and_upvalues() {
         let mut vm = Vm::default();
         let bc_const = alloc_str(&mut vm, "bc-const");
-        let bc_h = alloc_bytecode(
+        let bytecode_handle = alloc_bytecode(
             &mut vm,
             vec![
                 Instruction::PushConst(Val::String(bc_const)),
@@ -550,18 +558,18 @@ mod tests {
         let mut closed_upvalues = Vec::new();
         let mut closed_strings = Vec::new();
         for i in 0..20 {
-            let s = alloc_str(&mut vm, &format!("cap-{i}"));
-            let u = vm
+            let captured_str = alloc_str(&mut vm, &format!("cap-{i}"));
+            let upval = vm
                 .heap
                 .upvalues
-                .insert(Upvalue::Closed(Val::String(s)))
+                .insert(Upvalue::Closed(Val::String(captured_str)))
                 .unwrap();
-            closed_strings.push(s);
-            closed_upvalues.push(u);
-            upvalues.push(u);
+            closed_strings.push(captured_str);
+            closed_upvalues.push(upval);
+            upvalues.push(upval);
         }
 
-        let live_closure = alloc_closure(&mut vm, bc_h, upvalues);
+        let live_closure = alloc_closure(&mut vm, bytecode_handle, upvalues);
 
         let dead_bc = alloc_bytecode(&mut vm, vec![Instruction::Return]);
         let dead_str = alloc_str(&mut vm, "dead-cap");
@@ -577,14 +585,14 @@ mod tests {
         GarbageCollector::new(&mut vm).sweep();
 
         assert!(vm.heap.closure_functions.get(live_closure).is_ok());
-        assert!(vm.heap.bytecode_functions.get(bc_h).is_ok());
+        assert!(vm.heap.bytecode_functions.get(bytecode_handle).is_ok());
         assert!(vm.heap.strings.get(bc_const).is_ok());
         assert!(vm.heap.upvalues.get(open_upval).is_ok());
         assert!(vm.heap.strings.get(stack_str).is_ok());
         assert!(vm.heap.upvalues.get(primitive_upval).is_ok());
-        for (u, s) in closed_upvalues.into_iter().zip(closed_strings) {
-            assert!(vm.heap.upvalues.get(u).is_ok());
-            assert!(vm.heap.strings.get(s).is_ok());
+        for (upval, captured_str) in closed_upvalues.into_iter().zip(closed_strings) {
+            assert!(vm.heap.upvalues.get(upval).is_ok());
+            assert!(vm.heap.strings.get(captured_str).is_ok());
         }
 
         assert_eq!(
@@ -602,50 +610,54 @@ mod tests {
 
         // Cyclic pair
         let pair_str = alloc_str(&mut vm, "pair-cycle");
-        let pair_h = vm
+        let pair_handle = vm
             .heap
             .pairs
             .insert(Pair::new(Val::String(pair_str), Val::Nil))
             .unwrap();
-        vm.heap.pairs.get_mut(pair_h).unwrap().cdr = Val::Pair(pair_h);
+        vm.heap.pairs.get_mut(pair_handle).unwrap().cdr = Val::Pair(pair_handle);
 
         // Cyclic vec
         let vec_str = alloc_str(&mut vm, "vec-cycle");
-        let vec_h = vm.heap.vecs.insert(vec![Val::String(vec_str)]).unwrap();
-        vm.heap.vecs.get_mut(vec_h).unwrap().push(Val::Vec(vec_h));
+        let vec_handle = vm.heap.vecs.insert(vec![Val::String(vec_str)]).unwrap();
+        vm.heap
+            .vecs
+            .get_mut(vec_handle)
+            .unwrap()
+            .push(Val::Vec(vec_handle));
 
         // Cyclic closure via closed upvalue
         let closure_bc = alloc_bytecode(&mut vm, vec![Instruction::Return]);
         let closure_upval = vm.heap.upvalues.insert(Upvalue::Closed(Val::Nil)).unwrap();
-        let closure_h = alloc_closure(&mut vm, closure_bc, vec![closure_upval]);
+        let closure_handle = alloc_closure(&mut vm, closure_bc, vec![closure_upval]);
         *vm.heap.upvalues.get_mut(closure_upval).unwrap() =
-            Upvalue::Closed(Val::ClosureFunction(closure_h));
+            Upvalue::Closed(Val::ClosureFunction(closure_handle));
 
         // Self-referencing bytecode
-        let bc_h = alloc_bytecode(&mut vm, vec![]);
-        *vm.heap.bytecode_functions.get_mut(bc_h).unwrap() = BytecodeFunctionBuilder {
-            instructions: vec![Instruction::MakeClosure(bc_h)],
+        let bytecode_handle = alloc_bytecode(&mut vm, vec![]);
+        *vm.heap.bytecode_functions.get_mut(bytecode_handle).unwrap() = BytecodeFunctionBuilder {
+            instructions: vec![Instruction::MakeClosure(bytecode_handle)],
             ..Default::default()
         }
         .build();
 
         vm.stack.extend([
-            Val::Pair(pair_h),
-            Val::Vec(vec_h),
-            Val::ClosureFunction(closure_h),
-            Val::BytecodeFunction(bc_h),
+            Val::Pair(pair_handle),
+            Val::Vec(vec_handle),
+            Val::ClosureFunction(closure_handle),
+            Val::BytecodeFunction(bytecode_handle),
         ]);
 
         GarbageCollector::new(&mut vm).sweep();
 
-        assert!(vm.heap.pairs.get(pair_h).is_ok());
+        assert!(vm.heap.pairs.get(pair_handle).is_ok());
         assert!(vm.heap.strings.get(pair_str).is_ok());
-        assert!(vm.heap.vecs.get(vec_h).is_ok());
+        assert!(vm.heap.vecs.get(vec_handle).is_ok());
         assert!(vm.heap.strings.get(vec_str).is_ok());
-        assert!(vm.heap.closure_functions.get(closure_h).is_ok());
+        assert!(vm.heap.closure_functions.get(closure_handle).is_ok());
         assert!(vm.heap.upvalues.get(closure_upval).is_ok());
         assert!(vm.heap.bytecode_functions.get(closure_bc).is_ok());
-        assert!(vm.heap.bytecode_functions.get(bc_h).is_ok());
+        assert!(vm.heap.bytecode_functions.get(bytecode_handle).is_ok());
     }
 
     #[test]
@@ -653,39 +665,49 @@ mod tests {
         let mut vm = Vm::default();
 
         // Cyclic pair
-        let pair_h = vm.heap.pairs.insert(Pair::new(Val::Nil, Val::Nil)).unwrap();
-        vm.heap.pairs.get_mut(pair_h).unwrap().cdr = Val::Pair(pair_h);
+        let pair_handle = vm.heap.pairs.insert(Pair::new(Val::Nil, Val::Nil)).unwrap();
+        vm.heap.pairs.get_mut(pair_handle).unwrap().cdr = Val::Pair(pair_handle);
 
         // Cyclic vec
-        let vec_h = vm.heap.vecs.insert(vec![]).unwrap();
-        vm.heap.vecs.get_mut(vec_h).unwrap().push(Val::Vec(vec_h));
+        let vec_handle = vm.heap.vecs.insert(vec![]).unwrap();
+        vm.heap
+            .vecs
+            .get_mut(vec_handle)
+            .unwrap()
+            .push(Val::Vec(vec_handle));
 
         // Cyclic closure via closed upvalue
         let closure_bc = alloc_bytecode(&mut vm, vec![Instruction::Return]);
         let closure_upval = vm.heap.upvalues.insert(Upvalue::Closed(Val::Nil)).unwrap();
-        let closure_h = alloc_closure(&mut vm, closure_bc, vec![closure_upval]);
+        let closure_handle = alloc_closure(&mut vm, closure_bc, vec![closure_upval]);
         *vm.heap.upvalues.get_mut(closure_upval).unwrap() =
-            Upvalue::Closed(Val::ClosureFunction(closure_h));
+            Upvalue::Closed(Val::ClosureFunction(closure_handle));
 
         // Self-referencing bytecode
-        let bc_h = alloc_bytecode(&mut vm, vec![]);
-        *vm.heap.bytecode_functions.get_mut(bc_h).unwrap() = BytecodeFunctionBuilder {
-            instructions: vec![Instruction::MakeClosure(bc_h)],
+        let bytecode_handle = alloc_bytecode(&mut vm, vec![]);
+        *vm.heap.bytecode_functions.get_mut(bytecode_handle).unwrap() = BytecodeFunctionBuilder {
+            instructions: vec![Instruction::MakeClosure(bytecode_handle)],
             ..Default::default()
         }
         .build();
 
         GarbageCollector::new(&mut vm).sweep();
 
-        assert_eq!(vm.heap.pairs.get(pair_h), Err(InvalidHandle));
-        assert_eq!(vm.heap.vecs.get(vec_h), Err(InvalidHandle));
-        assert_eq!(vm.heap.closure_functions.get(closure_h), Err(InvalidHandle));
+        assert_eq!(vm.heap.pairs.get(pair_handle), Err(InvalidHandle));
+        assert_eq!(vm.heap.vecs.get(vec_handle), Err(InvalidHandle));
+        assert_eq!(
+            vm.heap.closure_functions.get(closure_handle),
+            Err(InvalidHandle)
+        );
         assert!(vm.heap.upvalues.get(closure_upval).is_err());
         assert_eq!(
             vm.heap.bytecode_functions.get(closure_bc),
             Err(InvalidHandle)
         );
-        assert_eq!(vm.heap.bytecode_functions.get(bc_h), Err(InvalidHandle));
+        assert_eq!(
+            vm.heap.bytecode_functions.get(bytecode_handle),
+            Err(InvalidHandle)
+        );
     }
 
     #[test]
@@ -845,8 +867,8 @@ mod tests {
 
         let mut head = Val::String(leaf);
         for _ in 0..DEPTH {
-            let v = vm.heap.vecs.insert(vec![head]).unwrap();
-            head = Val::Vec(v);
+            let vec_handle = vm.heap.vecs.insert(vec![head]).unwrap();
+            head = Val::Vec(vec_handle);
         }
 
         vm.stack.push(head);

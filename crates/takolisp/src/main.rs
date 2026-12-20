@@ -48,15 +48,15 @@ fn run_file(path: &Path, err_out: &mut impl Write) -> ExitCode {
 }
 
 fn run_repl() -> rustyline::Result<()> {
-    let mut rl = DefaultEditor::new()?;
+    let mut editor = DefaultEditor::new()?;
     let mut vm = Vm::new();
     loop {
-        match rl.readline(PROMPT) {
+        match editor.readline(PROMPT) {
             Ok(line) => {
                 if line.trim().is_empty() {
                     continue;
                 }
-                rl.add_history_entry(line.as_str())?;
+                editor.add_history_entry(line.as_str())?;
                 match vm.eval_str(&line) {
                     Ok(val) => println!("{}", val.formatted(vm.heap())),
                     Err(err) => eprintln!("error: {}", err.formatted(&vm)),

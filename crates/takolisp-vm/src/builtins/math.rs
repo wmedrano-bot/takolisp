@@ -117,8 +117,8 @@ fn plus_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
 
 fn number_as_float(value: &Val) -> Result<f64, VmErrorKind> {
     match value {
-        Val::Int(value) => Ok(*value as f64),
-        Val::Float(value) => Ok(*value),
+        Val::Int(int_val) => Ok(*int_val as f64),
+        Val::Float(float_val) => Ok(*float_val),
         _ => Err(VmErrorKind::InvalidType {
             expected: "number",
             actual: *value,
@@ -141,9 +141,9 @@ fn minus_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
         };
     }
 
-    let mut total = *first;
+    let mut difference = *first;
     for arg in rest {
-        total = match (&total, arg) {
+        difference = match (&difference, arg) {
             (Val::Int(lhs), Val::Int(rhs)) => {
                 lhs.checked_sub(*rhs).map(Val::Int).ok_or_else(|| {
                     std::hint::cold_path();
@@ -153,13 +153,13 @@ fn minus_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
             (lhs, rhs) => Val::Float(number_as_float(lhs)? - number_as_float(rhs)?),
         };
     }
-    Ok(total)
+    Ok(difference)
 }
 
 fn multiply_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
-    let mut total = Val::Int(1);
+    let mut product = Val::Int(1);
     for arg in args {
-        total = match (&total, arg) {
+        product = match (&product, arg) {
             (Val::Int(lhs), Val::Int(rhs)) => {
                 lhs.checked_mul(*rhs).map(Val::Int).ok_or_else(|| {
                     std::hint::cold_path();
@@ -169,7 +169,7 @@ fn multiply_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
             (lhs, rhs) => Val::Float(number_as_float(lhs)? * number_as_float(rhs)?),
         };
     }
-    Ok(total)
+    Ok(product)
 }
 
 fn divide_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
@@ -185,15 +185,15 @@ fn divide_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
         return Ok(Val::Float(1.0 / first_float));
     }
 
-    let mut total = first_float;
+    let mut quotient = first_float;
     for arg in rest {
         let denom = number_as_float(arg)?;
         if denom == 0.0 {
             return Err(VmErrorKind::DivisionByZero);
         }
-        total /= denom;
+        quotient /= denom;
     }
-    Ok(Val::Float(total))
+    Ok(Val::Float(quotient))
 }
 
 fn mod_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
@@ -203,16 +203,16 @@ fn mod_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
             if *b == 0 {
                 return Err(VmErrorKind::DivisionByZero);
             }
-            let r = a.checked_rem(*b).ok_or_else(|| {
+            let remainder = a.checked_rem(*b).ok_or_else(|| {
                 std::hint::cold_path();
                 VmErrorKind::IntegerOverflow
             })?;
-            let m = if (r > 0 && *b < 0) || (r < 0 && *b > 0) {
-                r + *b
+            let floored_mod = if (remainder > 0 && *b < 0) || (remainder < 0 && *b > 0) {
+                remainder + *b
             } else {
-                r
+                remainder
             };
-            Ok(Val::Int(m))
+            Ok(Val::Int(floored_mod))
         }
         _ => {
             let a = number_as_float(lhs)?;
@@ -220,13 +220,13 @@ fn mod_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
             if b == 0.0 {
                 return Err(VmErrorKind::DivisionByZero);
             }
-            let r = a % b;
-            let m = if (r > 0.0 && b < 0.0) || (r < 0.0 && b > 0.0) {
-                r + b
+            let remainder = a % b;
+            let floored_mod = if (remainder > 0.0 && b < 0.0) || (remainder < 0.0 && b > 0.0) {
+                remainder + b
             } else {
-                r
+                remainder
             };
-            Ok(Val::Float(m))
+            Ok(Val::Float(floored_mod))
         }
     }
 }
@@ -325,16 +325,16 @@ fn vals_equal_atom(heap: &Heap, lhs: &Val, rhs: &Val) -> Result<bool, VmErrorKin
     match (lhs, rhs) {
         (Val::Int(a), Val::Float(b)) | (Val::Float(b), Val::Int(a)) => Ok((*a as f64) == *b),
         (Val::EmptyString, Val::EmptyString) => Ok(true),
-        (Val::EmptyString, Val::String(h)) | (Val::String(h), Val::EmptyString) => {
-            Ok(heap.strings.get(*h)?.is_empty())
+        (Val::EmptyString, Val::String(handle)) | (Val::String(handle), Val::EmptyString) => {
+            Ok(heap.strings.get(*handle)?.is_empty())
         }
         (Val::String(a), Val::String(b)) => {
-            let lhs = heap.strings.get(*a)?;
+            let lhs_str = heap.strings.get(*a)?;
             if a == b {
                 return Ok(true);
             }
-            let rhs = heap.strings.get(*b)?;
-            Ok(lhs == rhs)
+            let rhs_str = heap.strings.get(*b)?;
+            Ok(lhs_str == rhs_str)
         }
         (Val::BytecodeFunction(a), Val::BytecodeFunction(b)) => {
             heap.bytecode_functions.get(*a)?;
@@ -392,18 +392,18 @@ fn vals_equal_rec(
             let mut cur_a = *a;
             let mut cur_b = *b;
             loop {
-                let a_ref = heap.pairs.get(cur_a)?;
+                let a_pair = heap.pairs.get(cur_a)?;
                 if cur_a == cur_b {
                     return Ok(true);
                 }
-                let b_ref = heap.pairs.get(cur_b)?;
+                let b_pair = heap.pairs.get(cur_b)?;
                 if !visited.insert(VisitedKey::Pair(cur_a, cur_b)) {
                     return Ok(true);
                 }
-                if !vals_equal_rec(heap, &a_ref.car, &b_ref.car, visited)? {
+                if !vals_equal_rec(heap, &a_pair.car, &b_pair.car, visited)? {
                     return Ok(false);
                 }
-                match (&a_ref.cdr, &b_ref.cdr) {
+                match (&a_pair.cdr, &b_pair.cdr) {
                     (Val::Pair(next_a), Val::Pair(next_b)) => {
                         cur_a = *next_a;
                         cur_b = *next_b;

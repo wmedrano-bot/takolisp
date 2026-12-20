@@ -206,7 +206,7 @@ impl Val {
         heap: Option<&Heap>,
         max_depth: usize,
     ) -> std::fmt::Result {
-        let symbols = heap.map(|heap| &heap.symbols);
+        let symbols = heap.map(|h| &h.symbols);
         match self {
             Val::Nil => f.write_str("nil"),
             Val::Undefined => f.write_str("#<undefined>"),
@@ -215,13 +215,13 @@ impl Val {
             Val::Int(n) => write!(f, "{n}"),
             Val::Float(n) => write!(f, "{n}"),
             Val::EmptyString => f.write_str("\"\""),
-            Val::String(handle) => match heap.and_then(|heap| heap.strings.get(*handle).ok()) {
+            Val::String(handle) => match heap.and_then(|h| h.strings.get(*handle).ok()) {
                 Some(s) => write!(f, "{s:?}"),
                 None => write!(f, "#<string#{}>", handle.index()),
             },
             Val::Symbol(sym) => fmt_symbol(f, *sym, symbols),
             Val::Pair(handle) => {
-                let Some(pairs) = heap.map(|heap| &heap.pairs) else {
+                let Some(pairs) = heap.map(|h| &h.pairs) else {
                     return write!(f, "#<pair#{}>", handle.index());
                 };
                 if max_depth == 0 {
@@ -265,7 +265,7 @@ impl Val {
                 f.write_str(")")
             }
             Val::Vec(handle) => {
-                let Some(items) = heap.and_then(|heap| heap.vecs.get(*handle).ok()) else {
+                let Some(items) = heap.and_then(|h| h.vecs.get(*handle).ok()) else {
                     return write!(f, "#<vec#{}>", handle.index());
                 };
                 if items.is_empty() {
@@ -289,7 +289,7 @@ impl Val {
                 }
             }
             Val::BytecodeFunction(handle) => {
-                match heap.and_then(|heap| heap.bytecode_functions.get(*handle).ok()) {
+                match heap.and_then(|h| h.bytecode_functions.get(*handle).ok()) {
                     Some(func) => match func.name() {
                         Some(name) => {
                             f.write_str("#<fn ")?;
@@ -301,9 +301,9 @@ impl Val {
                     None => write!(f, "#<fn#{}>", handle.index()),
                 }
             }
-            Val::ClosureFunction(handle) => match heap.and_then(|heap| {
-                let closure = heap.closure_functions.get(*handle).ok()?;
-                heap.bytecode_functions.get(closure.bytecode).ok()
+            Val::ClosureFunction(handle) => match heap.and_then(|h| {
+                let closure = h.closure_functions.get(*handle).ok()?;
+                h.bytecode_functions.get(closure.bytecode).ok()
             }) {
                 Some(bytecode) => match bytecode.name() {
                     Some(name) => {
@@ -834,35 +834,35 @@ mod tests {
     #[test]
     fn cloned_vals_share_underlying_allocations() {
         let mut heap = Heap::default();
-        let s1 = Val::String(heap.strings.insert(SmolStr::new("hello")).unwrap());
-        let s2 = s1;
-        let (Val::String(a), Val::String(b)) = (&s1, &s2) else {
+        let str_1 = Val::String(heap.strings.insert(SmolStr::new("hello")).unwrap());
+        let str_2 = str_1;
+        let (Val::String(str_a), Val::String(str_b)) = (&str_1, &str_2) else {
             unreachable!();
         };
-        assert_eq!(a, b);
+        assert_eq!(str_a, str_b);
 
-        let v1 = Val::Vec(heap.vecs.insert(vec![Val::Int(1)]).unwrap());
-        let v2 = v1;
-        let (Val::Vec(va), Val::Vec(vb)) = (&v1, &v2) else {
+        let vec_1 = Val::Vec(heap.vecs.insert(vec![Val::Int(1)]).unwrap());
+        let vec_2 = vec_1;
+        let (Val::Vec(vec_a), Val::Vec(vec_b)) = (&vec_1, &vec_2) else {
             unreachable!();
         };
-        assert_eq!(va, vb);
-        heap.vecs.get_mut(*va).unwrap().push(Val::Int(2));
+        assert_eq!(vec_a, vec_b);
+        heap.vecs.get_mut(*vec_a).unwrap().push(Val::Int(2));
         assert_eq!(
-            heap.vecs.get(*vb).unwrap().as_slice(),
+            heap.vecs.get(*vec_b).unwrap().as_slice(),
             &[Val::Int(1), Val::Int(2)]
         );
 
-        let p1 = Val::pair(&mut heap.pairs, Val::Int(1), Val::Int(2)).unwrap();
-        let p2 = p1;
-        let (Val::Pair(pa), Val::Pair(pb)) = (&p1, &p2) else {
+        let pair_1 = Val::pair(&mut heap.pairs, Val::Int(1), Val::Int(2)).unwrap();
+        let pair_2 = pair_1;
+        let (Val::Pair(pair_a), Val::Pair(pair_b)) = (&pair_1, &pair_2) else {
             unreachable!();
         };
-        assert_eq!(pa, pb);
-        heap.pairs.get_mut(*pa).unwrap().car = Val::Int(10);
-        assert_eq!(heap.pairs.get(*pb).unwrap().car, Val::Int(10));
+        assert_eq!(pair_a, pair_b);
+        heap.pairs.get_mut(*pair_a).unwrap().car = Val::Int(10);
+        assert_eq!(heap.pairs.get(*pair_b).unwrap().car, Val::Int(10));
 
-        let f1 = Val::BytecodeFunction(
+        let fn_1 = Val::BytecodeFunction(
             heap.bytecode_functions
                 .insert(
                     BytecodeFunctionBuilder {
@@ -874,11 +874,11 @@ mod tests {
                 )
                 .unwrap(),
         );
-        let f2 = f1;
-        let (Val::BytecodeFunction(fa), Val::BytecodeFunction(fb)) = (&f1, &f2) else {
+        let fn_2 = fn_1;
+        let (Val::BytecodeFunction(fn_a), Val::BytecodeFunction(fn_b)) = (&fn_1, &fn_2) else {
             unreachable!();
         };
-        assert_eq!(fa, fb);
+        assert_eq!(fn_a, fn_b);
     }
 
     #[test]

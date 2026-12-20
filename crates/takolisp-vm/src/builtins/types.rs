@@ -391,14 +391,14 @@ mod tests {
                 .map(SmolStr::as_str),
             Ok("")
         );
-        let Val::String(formatted) = vm
+        let Val::String(formatted_handle) = vm
             .eval_str(r#"(str "x = " 42 ", ok=" #true ", xs=" (list 1 2) ", vs=" (vec 3 4))"#)
             .unwrap()
         else {
             panic!("expected string");
         };
         assert_eq!(
-            vm.heap().strings.get(formatted).map(SmolStr::as_str),
+            vm.heap().strings.get(formatted_handle).map(SmolStr::as_str),
             Ok("x = 42, ok=#true, xs=(1 2), vs=(vec 3 4)")
         );
     }

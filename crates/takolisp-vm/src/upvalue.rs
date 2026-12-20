@@ -21,30 +21,40 @@ struct OpenUpvalue {
 impl OpenUpvalues {
     pub fn open(
         &mut self,
-        idx: usize,
+        stack_idx: usize,
         slab: &mut Slab<Upvalue>,
     ) -> Result<Handle<Upvalue>, SlabOverflow> {
-        let found_upvalue = self
+        let search_result = self
             .0
-            .binary_search_by_key(&idx, |open_upvalue| open_upvalue.idx);
-        match found_upvalue {
+            .binary_search_by_key(&stack_idx, |open_upvalue| open_upvalue.idx);
+        match search_result {
             Ok(found_idx) => Ok(self.0[found_idx].upvalue),
             Err(insert_idx) => {
-                let upvalue = slab.insert(Upvalue::Open(idx))?;
-                self.0.insert(insert_idx, OpenUpvalue { idx, upvalue });
+                let upvalue = slab.insert(Upvalue::Open(stack_idx))?;
+                self.0.insert(
+                    insert_idx,
+                    OpenUpvalue {
+                        idx: stack_idx,
+                        upvalue,
+                    },
+                );
                 Ok(upvalue)
             }
         }
     }
 
     pub fn close(self, stack: &[Val], slab: &mut Slab<Upvalue>) {
-        for OpenUpvalue { idx, upvalue } in self.0 {
-            let val = stack.get(idx).copied().unwrap_or(Val::Undefined);
-            let Ok(upvalue) = slab.get_mut(upvalue) else {
+        for OpenUpvalue {
+            idx: stack_idx,
+            upvalue,
+        } in self.0
+        {
+            let val = stack.get(stack_idx).copied().unwrap_or(Val::Undefined);
+            let Ok(entry) = slab.get_mut(upvalue) else {
                 std::hint::cold_path();
                 continue;
             };
-            *upvalue = Upvalue::Closed(val);
+            *entry = Upvalue::Closed(val);
         }
     }
 }

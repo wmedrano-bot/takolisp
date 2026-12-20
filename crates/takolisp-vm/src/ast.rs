@@ -219,8 +219,8 @@ impl AstKind {
                     value: Box::new(Ast::from_sexpr(value, module, heap)?),
                 })
             }
-            SExprKind::List(sig) => {
-                let [fn_name, params @ ..] = sig.as_slice() else {
+            SExprKind::List(signature) => {
+                let [fn_name, params @ ..] = signature.as_slice() else {
                     return Err(AstBuilderError {
                         kind: AstBuilderErrorKind::InvalidDefineTarget,
                         span: target.span,
@@ -347,13 +347,13 @@ impl AstKind {
                 span,
             });
         };
-        let SExprKind::List(params) = &params.kind else {
+        let SExprKind::List(param_exprs) = &params.kind else {
             return Err(AstBuilderError {
                 kind: AstBuilderErrorKind::InvalidLambdaParameters,
                 span,
             });
         };
-        Self::build_lambda(None, params, body, module, heap)
+        Self::build_lambda(None, param_exprs, body, module, heap)
     }
 
     fn build_lambda(
@@ -365,22 +365,22 @@ impl AstKind {
     ) -> Result<AstKind, AstBuilderError> {
         let mut parameters = Vec::with_capacity(params.len());
         for param in params {
-            let SExprKind::Ident(name) = param.kind else {
+            let SExprKind::Ident(param_name) = param.kind else {
                 return Err(AstBuilderError {
                     kind: AstBuilderErrorKind::InvalidLambdaParameters,
                     span: param.span,
                 });
             };
-            parameters.push(name);
+            parameters.push(param_name);
         }
-        let body = body
+        let parsed_body = body
             .iter()
             .map(|expr| Ast::from_sexpr(expr, module, heap))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(AstKind::Lambda {
             name,
             parameters,
-            body,
+            body: parsed_body,
         })
     }
 
@@ -427,13 +427,13 @@ impl AstKind {
             };
             parsed_bindings.push((name, Ast::from_sexpr(value_expr, module, heap)?));
         }
-        let body = body
+        let parsed_body = body
             .iter()
             .map(|expr| Ast::from_sexpr(expr, module, heap))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(AstKind::Let {
             bindings: parsed_bindings,
-            body,
+            body: parsed_body,
         })
     }
 
@@ -501,7 +501,7 @@ impl AstKind {
             }
         };
 
-        let parse_explicit_alias = |alias_expr: Option<&SExpr>| match alias_expr {
+        let parse_explicit_alias = |maybe_alias: Option<&SExpr>| match maybe_alias {
             Some(expr) => match expr.kind {
                 SExprKind::Ident(alias) => Ok(Some(alias)),
                 _ => Err(AstBuilderError {
@@ -1944,10 +1944,10 @@ mod tests {
         );
         let ast = Ast::parse_in(ModuleId::USER, r#"'"hi""#, &mut heap).unwrap();
         assert_eq!(ast.span, (0..5).into());
-        let AstKind::Const(Val::String(s)) = ast.kind else {
+        let AstKind::Const(Val::String(handle)) = ast.kind else {
             panic!("expected string const");
         };
-        assert_eq!(heap.strings.get(s).map(|s| s.as_str()), Ok("hi"));
+        assert_eq!(heap.strings.get(handle).map(|s| s.as_str()), Ok("hi"));
     }
 
     #[test]

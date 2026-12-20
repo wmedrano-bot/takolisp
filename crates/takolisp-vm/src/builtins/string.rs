@@ -62,25 +62,25 @@ fn checked_slice_bound(index: i64, len: usize) -> Result<usize, VmErrorKind> {
 }
 
 fn slice_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
-    let (s_val, start_val, end_val) = match args {
+    let (text_val, start_val, end_val) = match args {
         [] | [_] => return Err(VmErrorKind::MissingArgument),
-        [s, start] => (s, start, None),
-        [s, start, end] => (s, start, Some(end)),
+        [text, start] => (text, start, None),
+        [text, start, end] => (text, start, Some(end)),
         _ => return Err(VmErrorKind::TooManyArguments),
     };
 
-    let s = s_val.try_as_smol_str(&heap.strings)?;
+    let text = text_val.try_as_smol_str(&heap.strings)?;
     let start = start_val.try_as_int()?;
     let end = end_val.map(Val::try_as_int).transpose()?;
 
-    let byte_len = s.len();
-    let start_idx = checked_slice_bound(start, byte_len)?;
-    let end_idx = match end {
-        Some(end) => checked_slice_bound(end, byte_len)?,
+    let byte_len = text.len();
+    let start_byte = checked_slice_bound(start, byte_len)?;
+    let end_byte = match end {
+        Some(end_i64) => checked_slice_bound(end_i64, byte_len)?,
         None => byte_len,
     };
 
-    if start_idx > end_idx {
+    if start_byte > end_byte {
         std::hint::cold_path();
         return Err(VmErrorKind::InvalidValue {
             expected: "start <= end",
@@ -88,7 +88,7 @@ fn slice_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
         });
     }
 
-    if !s.is_char_boundary(start_idx) {
+    if !text.is_char_boundary(start_byte) {
         std::hint::cold_path();
         return Err(VmErrorKind::InvalidValue {
             expected: "UTF-8 character boundary",
@@ -96,45 +96,45 @@ fn slice_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
         });
     }
 
-    if let Some(end) = end
-        && !s.is_char_boundary(end_idx)
+    if let Some(end_i64) = end
+        && !text.is_char_boundary(end_byte)
     {
         std::hint::cold_path();
         return Err(VmErrorKind::InvalidValue {
             expected: "UTF-8 character boundary",
-            actual: Val::Int(end),
+            actual: Val::Int(end_i64),
         });
     }
 
-    let slice = SmolStr::new(&s[start_idx..end_idx]);
+    let slice = SmolStr::new(&text[start_byte..end_byte]);
     Ok(Val::string(&mut heap.strings, slice)?)
 }
 
 fn split_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
-    let [s_val, sep_val] = exact_args::<2>(args)?;
-    let s = s_val.try_as_smol_str(&heap.strings)?.clone();
+    let [text_val, sep_val] = exact_args::<2>(args)?;
+    let text = text_val.try_as_smol_str(&heap.strings)?.clone();
     let sep = sep_val.try_as_smol_str(&heap.strings)?.clone();
 
     let mut list = Val::Nil;
     let mut sep_chars = sep.chars();
     match (sep_chars.next(), sep_chars.next()) {
         (None, _) => {
-            let mut buf = [0u8; 4];
-            for ch in s.chars().rev() {
+            let mut utf8_buf = [0u8; 4];
+            for ch in text.chars().rev() {
                 let handle = heap
                     .strings
-                    .insert(SmolStr::new(ch.encode_utf8(&mut buf)))?;
+                    .insert(SmolStr::new(ch.encode_utf8(&mut utf8_buf)))?;
                 list = Val::pair(&mut heap.pairs, Val::String(handle), list)?;
             }
         }
         (Some(ch), None) => {
-            for part in s.rsplit(ch) {
+            for part in text.rsplit(ch) {
                 let part_val = Val::string(&mut heap.strings, part)?;
                 list = Val::pair(&mut heap.pairs, part_val, list)?;
             }
         }
         (Some(_), Some(_)) => {
-            let raw_parts: Vec<&str> = s.split(sep.as_str()).collect();
+            let raw_parts: Vec<&str> = text.split(sep.as_str()).collect();
             for part in raw_parts.into_iter().rev() {
                 let part_val = Val::string(&mut heap.strings, part)?;
                 list = Val::pair(&mut heap.pairs, part_val, list)?;
@@ -148,16 +148,16 @@ fn join_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [parts_val, sep_val] = exact_args::<2>(args)?;
     let sep = sep_val.try_as_smol_str(&heap.strings)?;
     let mut out = String::new();
-    let mut first = true;
+    let mut is_first = true;
     match parts_val {
         Val::Nil => {}
         Val::Pair(_) => {
             try_for_each_list_elem(parts_val, &heap.pairs, "list or vec", |elem| {
                 let part = elem.try_as_smol_str(&heap.strings)?;
-                if !first {
+                if !is_first {
                     out.push_str(sep);
                 }
-                first = false;
+                is_first = false;
                 out.push_str(part);
                 Ok(())
             })?;
@@ -166,10 +166,10 @@ fn join_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
             let items = heap.vecs.get(*handle)?;
             for elem in items {
                 let part = elem.try_as_smol_str(&heap.strings)?;
-                if !first {
+                if !is_first {
                     out.push_str(sep);
                 }
-                first = false;
+                is_first = false;
                 out.push_str(part);
             }
         }
@@ -184,11 +184,11 @@ fn join_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
 }
 
 fn replace_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
-    let [s_val, from_val, to_val] = exact_args::<3>(args)?;
-    let s = s_val.try_as_smol_str(&heap.strings)?;
+    let [text_val, from_val, to_val] = exact_args::<3>(args)?;
+    let text = text_val.try_as_smol_str(&heap.strings)?;
     let from = from_val.try_as_smol_str(&heap.strings)?;
     let to = to_val.try_as_smol_str(&heap.strings)?;
-    let replaced = s.replace(from.as_str(), to.as_str());
+    let replaced = text.replace(from.as_str(), to.as_str());
     Ok(Val::string(&mut heap.strings, replaced)?)
 }
 
@@ -200,9 +200,9 @@ fn contains_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
 }
 
 fn trim_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
-    let [s_val] = exact_args::<1>(args)?;
-    let s = s_val.try_as_smol_str(&heap.strings)?;
-    let trimmed = SmolStr::new(s.trim());
+    let [text_val] = exact_args::<1>(args)?;
+    let text = text_val.try_as_smol_str(&heap.strings)?;
+    let trimmed = SmolStr::new(text.trim());
     Ok(Val::string(&mut heap.strings, trimmed)?)
 }
 
@@ -585,10 +585,10 @@ mod tests {
             vm.eval(Val::NativeFunction(&REPLACE_FN), [a, a, Val::EmptyString]),
             Ok(Val::EmptyString)
         );
-        let split_res = vm
+        let split_result = vm
             .eval(Val::NativeFunction(&SPLIT_FN), [comma, comma])
             .unwrap();
-        let first = split_res.try_as_pair(&vm.heap().pairs).unwrap();
+        let first = split_result.try_as_pair(&vm.heap().pairs).unwrap();
         let second = first.cdr.try_as_pair(&vm.heap().pairs).unwrap();
         assert_eq!(first.car, Val::EmptyString);
         assert_eq!(second.car, Val::EmptyString);

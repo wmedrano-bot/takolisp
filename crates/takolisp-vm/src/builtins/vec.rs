@@ -73,9 +73,9 @@ fn pop_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
 fn set_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [vec_val, index_val, value] = exact_args::<3>(args)?;
     let index = index_val.try_as_int()?;
-    let items = vec_val.try_as_vec_mut(&mut heap.vecs)?;
-    let idx = checked_index(index, items.len())?;
-    items[idx] = *value;
+    let vec = vec_val.try_as_vec_mut(&mut heap.vecs)?;
+    let elem_index = checked_index(index, vec.len())?;
+    vec[elem_index] = *value;
     Ok(*vec_val)
 }
 

@@ -109,8 +109,8 @@ pub(crate) fn write_val_unquoted(out: &mut impl std::fmt::Write, heap: &Heap, va
     match value {
         Val::EmptyString => {}
         Val::String(handle) => match heap.strings.get(*handle) {
-            Ok(s) => {
-                let _ = out.write_str(s);
+            Ok(text) => {
+                let _ = out.write_str(text);
             }
             Err(_) => {
                 let _ = write!(out, "#<string#{}>", handle.index());
@@ -244,13 +244,13 @@ mod tests {
         );
 
         let valid = Val::String(heap.strings.insert(SmolStr::new("ok")).unwrap());
-        let foreign_after = Val::String(other_heap.strings.insert(SmolStr::new("other")).unwrap());
+        let other_foreign = Val::String(other_heap.strings.insert(SmolStr::new("other")).unwrap());
         assert_eq!(
-            fs::WRITE_FN.eval(&mut heap, &[foreign_after, valid]),
+            fs::WRITE_FN.eval(&mut heap, &[other_foreign, valid]),
             Err(VmErrorKind::InvalidHandle)
         );
         assert_eq!(
-            fs::WRITE_FN.eval(&mut heap, &[valid, foreign_after]),
+            fs::WRITE_FN.eval(&mut heap, &[valid, other_foreign]),
             Err(VmErrorKind::InvalidHandle)
         );
     }

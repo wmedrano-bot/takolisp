@@ -47,7 +47,7 @@ pub(crate) fn try_for_each_list_elem(
     val: &Val,
     pairs: &Slab<Pair>,
     expected_type: &'static str,
-    mut f: impl FnMut(&Val) -> Result<(), VmErrorKind>,
+    mut visitor: impl FnMut(&Val) -> Result<(), VmErrorKind>,
 ) -> Result<(), VmErrorKind> {
     let mut slow = match val {
         Val::Nil => return Ok(()),
@@ -63,7 +63,7 @@ pub(crate) fn try_for_each_list_elem(
     let mut advance_slow = false;
     loop {
         let pair = pairs.get(fast)?;
-        f(&pair.car)?;
+        visitor(&pair.car)?;
         match &pair.cdr {
             Val::Nil => return Ok(()),
             Val::Pair(next) => fast = *next,
@@ -91,10 +91,10 @@ fn for_each_list_elem(
     val: &Val,
     pairs: &Slab<Pair>,
     expected_type: &'static str,
-    mut f: impl FnMut(&Val),
+    mut visitor: impl FnMut(&Val),
 ) -> Result<(), VmErrorKind> {
     try_for_each_list_elem(val, pairs, expected_type, |elem| {
-        f(elem);
+        visitor(elem);
         Ok(())
     })
 }
@@ -104,9 +104,9 @@ fn len_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let len = match val {
         Val::Nil => 0,
         Val::Pair(_) => {
-            let mut len = 0usize;
-            for_each_list_elem(val, &heap.pairs, "list, vec, or string", |_| len += 1)?;
-            len
+            let mut count = 0usize;
+            for_each_list_elem(val, &heap.pairs, "list, vec, or string", |_| count += 1)?;
+            count
         }
         Val::Vec(handle) => heap.vecs.get(*handle)?.len(),
         Val::EmptyString => 0,
@@ -241,14 +241,14 @@ fn nth_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
         Val::Pair(_) => nth_list(collection, &heap.pairs, index),
         Val::Vec(handle) => {
             let items = heap.vecs.get(*handle)?;
-            let idx = checked_index(index, items.len())?;
-            Ok(items[idx])
+            let elem_index = checked_index(index, items.len())?;
+            Ok(items[elem_index])
         }
         Val::EmptyString => Err(VmErrorKind::IndexOutOfBounds { index, len: 0 }),
         Val::String(handle) => {
-            let s = heap.strings.get(*handle)?;
-            let idx = checked_index(index, s.len())?;
-            let Some(tail) = s.get(idx..) else {
+            let text = heap.strings.get(*handle)?;
+            let byte_offset = checked_index(index, text.len())?;
+            let Some(tail) = text.get(byte_offset..) else {
                 std::hint::cold_path();
                 return Err(VmErrorKind::InvalidValue {
                     expected: "UTF-8 character boundary",
@@ -259,7 +259,7 @@ fn nth_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
                 std::hint::cold_path();
                 VmErrorKind::IndexOutOfBounds {
                     index,
-                    len: s.len(),
+                    len: text.len(),
                 }
             })?;
             let ch_str = SmolStr::new(&tail[..ch.len_utf8()]);
@@ -465,14 +465,20 @@ mod tests {
         assert_eq!(vm.eval_str("(nth (list 10 20 30) 0)"), Ok(Val::Int(10)));
         assert_eq!(vm.eval_str("(nth (list 10 20 30) 2)"), Ok(Val::Int(30)));
         assert_eq!(vm.eval_str("(nth (vec 10 20 30) 1)"), Ok(Val::Int(20)));
-        let Val::String(ch) = vm.eval_str(r#"(nth "héllo 🐙" 1)"#).unwrap() else {
+        let Val::String(ch_handle) = vm.eval_str(r#"(nth "héllo 🐙" 1)"#).unwrap() else {
             panic!("expected string");
         };
-        assert_eq!(vm.heap().strings.get(ch).map(SmolStr::as_str), Ok("é"));
-        let Val::String(ch) = vm.eval_str(r#"(nth "héllo 🐙" 7)"#).unwrap() else {
+        assert_eq!(
+            vm.heap().strings.get(ch_handle).map(SmolStr::as_str),
+            Ok("é")
+        );
+        let Val::String(ch_handle) = vm.eval_str(r#"(nth "héllo 🐙" 7)"#).unwrap() else {
             panic!("expected string");
         };
-        assert_eq!(vm.heap().strings.get(ch).map(SmolStr::as_str), Ok("🐙"));
+        assert_eq!(
+            vm.heap().strings.get(ch_handle).map(SmolStr::as_str),
+            Ok("🐙")
+        );
     }
 
     #[test]
@@ -535,8 +541,8 @@ mod tests {
             Err::<Val, _>(err),
             matches VmErrorKind::InvalidType {
                 expected: "int",
-                actual: Val::String(h),
-            } if vm.heap().strings.get(h).map(SmolStr::as_str) == Ok("0")
+                actual: Val::String(handle),
+            } if vm.heap().strings.get(handle).map(SmolStr::as_str) == Ok("0")
         );
     }
 

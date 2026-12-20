@@ -246,10 +246,10 @@ impl VmErrorKind {
             }
             VmErrorKind::ModuleNotFound(id) => {
                 f.write_str("module not found: ")?;
-                id.fmt_with(f, vm.map(|vm| &vm.heap().symbols))
+                id.fmt_with(f, vm.map(|v| &v.heap().symbols))
             }
             VmErrorKind::ImportNotFound { module, alias } => {
-                let symbols = vm.map(|vm| &vm.heap().symbols);
+                let symbols = vm.map(|v| &v.heap().symbols);
                 f.write_str("no import named `")?;
                 fmt_symbol(f, *alias, symbols)?;
                 f.write_str("` in module ")?;
@@ -261,7 +261,7 @@ impl VmErrorKind {
                 existing,
                 new,
             } => {
-                let symbols = vm.map(|vm| &vm.heap().symbols);
+                let symbols = vm.map(|v| &v.heap().symbols);
                 f.write_str("import alias `")?;
                 fmt_symbol(f, *alias, symbols)?;
                 f.write_str("` is already bound to ")?;
@@ -270,7 +270,7 @@ impl VmErrorKind {
                 new.fmt_with(f, symbols)
             }
             VmErrorKind::SymbolNotFound { module, name } => {
-                let symbols = vm.map(|vm| &vm.heap().symbols);
+                let symbols = vm.map(|v| &v.heap().symbols);
                 f.write_str("symbol `")?;
                 fmt_symbol(f, *name, symbols)?;
                 f.write_str("` not found in module ")?;
@@ -291,19 +291,19 @@ impl VmErrorKind {
             VmErrorKind::InvalidBytecode => {
                 write!(f, "invalid bytecode")
             }
-            VmErrorKind::NotImplemented(what) => write!(f, "not implemented: {what}"),
+            VmErrorKind::NotImplemented(feature) => write!(f, "not implemented: {feature}"),
         }
     }
 }
 
 fn fmt_symbol(
     f: &mut std::fmt::Formatter<'_>,
-    sym: Symbol,
+    symbol: Symbol,
     symbols: Option<&SymbolTable>,
 ) -> std::fmt::Result {
-    match symbols.and_then(|table| table.resolve(&sym)) {
+    match symbols.and_then(|table| table.resolve(&symbol)) {
         Some(s) => f.write_str(s),
-        None => std::fmt::Display::fmt(&sym, f),
+        None => std::fmt::Display::fmt(&symbol, f),
     }
 }
 

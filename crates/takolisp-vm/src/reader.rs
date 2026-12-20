@@ -48,8 +48,8 @@ impl<'a> Atom<'a> {
             _ => {}
         }
         let unsigned = source.strip_prefix(['+', '-']).unwrap_or(source);
-        let unsigned = unsigned.strip_prefix('.').unwrap_or(unsigned);
-        if !unsigned.starts_with(|c: char| c.is_ascii_digit()) {
+        let digits_start = unsigned.strip_prefix('.').unwrap_or(unsigned);
+        if !digits_start.starts_with(|c: char| c.is_ascii_digit()) {
             return Self::Identifier(source);
         }
         if let Ok(i) = source.parse() {
@@ -588,13 +588,13 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(val.formatted(&heap).to_string(), "(+ 1 2)");
-        let mut heap = Heap::default();
-        let values: Vec<_> = ValReader::new(&mut heap)
+        let mut seq_heap = Heap::default();
+        let values: Vec<_> = ValReader::new(&mut seq_heap)
             .iter("; header\n1 ; first\n; middle\n(a;inline\nb)\n; footer")
             .collect();
         let formatted: Vec<_> = values
             .into_iter()
-            .map(|res| res.unwrap().formatted(&heap).to_string())
+            .map(|res| res.unwrap().formatted(&seq_heap).to_string())
             .collect();
         assert_eq!(formatted, vec!["1", "(a b)"]);
     }

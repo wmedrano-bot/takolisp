@@ -303,7 +303,7 @@ mod tests {
             res,
             Err(err) if matches!(
                 err.kind,
-                VmErrorKind::IoError(IoError::CreateDir { path: ref p, .. }) if p == &path
+                VmErrorKind::IoError(IoError::CreateDir { path: ref actual_path, .. }) if actual_path == &path
             )
         ));
     }

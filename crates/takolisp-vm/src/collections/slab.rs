@@ -26,7 +26,7 @@ pub struct SlabOverflow;
 
 impl<T> Slab<T> {
     #[inline]
-    pub fn insert(&mut self, obj: T) -> Result<Handle<T>, SlabOverflow> {
+    pub fn insert(&mut self, value: T) -> Result<Handle<T>, SlabOverflow> {
         let idx = u32::try_from(self.entries.len()).map_err(|_| {
             std::hint::cold_path();
             SlabOverflow
@@ -34,7 +34,7 @@ impl<T> Slab<T> {
         let generation = 0;
         self.entries.push(Entry {
             generation,
-            value: Some(obj),
+            value: Some(value),
         });
         Ok(Handle::new(idx, generation))
     }
@@ -42,10 +42,10 @@ impl<T> Slab<T> {
     #[inline]
     pub fn get(&self, handle: Handle<T>) -> Result<&T, InvalidHandle> {
         if let Some(entry) = self.entries.get(handle.index as usize)
-            && let Some(obj) = entry.value.as_ref()
+            && let Some(value) = entry.value.as_ref()
             && entry.generation == handle.generation
         {
-            Ok(obj)
+            Ok(value)
         } else {
             std::hint::cold_path();
             Err(InvalidHandle)
@@ -55,10 +55,10 @@ impl<T> Slab<T> {
     #[inline]
     pub fn get_mut(&mut self, handle: Handle<T>) -> Result<&mut T, InvalidHandle> {
         if let Some(entry) = self.entries.get_mut(handle.index as usize)
-            && let Some(obj) = entry.value.as_mut()
+            && let Some(value) = entry.value.as_mut()
             && entry.generation == handle.generation
         {
-            Ok(obj)
+            Ok(value)
         } else {
             std::hint::cold_path();
             Err(InvalidHandle)
@@ -70,7 +70,7 @@ impl<T> Slab<T> {
             entry
                 .value
                 .as_ref()
-                .map(|obj| (Handle::new(idx as u32, entry.generation), obj))
+                .map(|value| (Handle::new(idx as u32, entry.generation), value))
         })
     }
 
@@ -78,11 +78,11 @@ impl<T> Slab<T> {
         self.entries.len()
     }
 
-    pub fn retain(&mut self, keep_pred: impl Fn(Handle<T>) -> bool) {
+    pub fn retain(&mut self, should_keep: impl Fn(Handle<T>) -> bool) {
         for (idx, entry) in self.entries.iter_mut().enumerate() {
             if entry.value.is_some() {
                 let handle = Handle::new(idx as u32, entry.generation);
-                if !keep_pred(handle) {
+                if !should_keep(handle) {
                     entry.value.take();
                     entry.generation = entry.generation.wrapping_add(1);
                 }
@@ -216,8 +216,8 @@ mod tests {
     #[test]
     fn mismatched_generation_handle_returns_invalid_handle_error() {
         let mut slab: Slab<u32> = Slab::default();
-        let h = slab.insert(42).unwrap();
-        let stale = Handle::new(h.index, h.generation + 1);
+        let handle = slab.insert(42).unwrap();
+        let stale = Handle::new(handle.index, handle.generation + 1);
 
         assert_eq!(slab.get(stale), Err(InvalidHandle));
         assert_eq!(slab.get_mut(stale), Err(InvalidHandle));

@@ -73,7 +73,7 @@ fn docstring_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
                 .ok_or_else(|| VmErrorKind::ModuleNotFound(module_id.clone()))?;
             let val = module
                 .get(name)
-                .filter(|v| !matches!(v, Val::Undefined))
+                .filter(|val| !matches!(val, Val::Undefined))
                 .ok_or(VmErrorKind::SymbolNotFound {
                     module: module_id,
                     name,
@@ -87,24 +87,24 @@ fn docstring_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
 
 fn modules_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [] = exact_args::<0>(args)?;
-    let mut internal = Vec::new();
-    let mut files: Vec<&Path> = Vec::new();
+    let mut internal_modules = Vec::new();
+    let mut file_modules: Vec<&Path> = Vec::new();
     for (id, module) in &heap.modules {
         if !module.is_loaded() {
             continue;
         }
         match id {
-            ModuleId::Internal(sym) => internal.push(*sym),
+            ModuleId::Internal(sym) => internal_modules.push(*sym),
             // TODO: Refactor ModuleId to avoid exposing raw normalized path strings.
-            ModuleId::File(path) => files.push(path.as_path()),
+            ModuleId::File(path) => file_modules.push(path.as_path()),
         }
     }
-    internal.sort_by(|a, b| heap.symbols.resolve(a).cmp(&heap.symbols.resolve(b)));
-    files.sort_by(|a, b| a.to_string_lossy().cmp(&b.to_string_lossy()));
+    internal_modules.sort_by(|a, b| heap.symbols.resolve(a).cmp(&heap.symbols.resolve(b)));
+    file_modules.sort_by(|a, b| a.to_string_lossy().cmp(&b.to_string_lossy()));
 
-    let mut vals = Vec::with_capacity(internal.len() + files.len());
-    vals.extend(internal.into_iter().map(Val::Symbol));
-    for path in files {
+    let mut vals = Vec::with_capacity(internal_modules.len() + file_modules.len());
+    vals.extend(internal_modules.into_iter().map(Val::Symbol));
+    for path in file_modules {
         vals.push(Val::string(
             &mut heap.strings,
             path.to_string_lossy().as_ref(),
@@ -121,11 +121,11 @@ fn bindings_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
         .get(&module_id)
         .filter(|module| module.is_loaded())
         .ok_or(VmErrorKind::ModuleNotFound(module_id))?;
-    let mut syms: Vec<Symbol> = module.bindings().map(|(sym, _)| sym).collect();
-    syms.sort_by(|a, b| heap.symbols.resolve(a).cmp(&heap.symbols.resolve(b)));
+    let mut symbols: Vec<Symbol> = module.bindings().map(|(sym, _)| sym).collect();
+    symbols.sort_by(|a, b| heap.symbols.resolve(a).cmp(&heap.symbols.resolve(b)));
     Ok(Val::list(
         &mut heap.pairs,
-        syms.into_iter().map(Val::Symbol),
+        symbols.into_iter().map(Val::Symbol),
     )?)
 }
 

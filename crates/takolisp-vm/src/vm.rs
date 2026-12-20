@@ -186,18 +186,18 @@ impl Vm {
     }
 
     fn run(&mut self, mut call_frames: Vec<CallFrame>) -> Result<Val, VmError> {
-        let res = self.run_loop(&mut call_frames);
+        let loop_result = self.run_loop(&mut call_frames);
         for call_frame in call_frames.iter_mut() {
             std::mem::take(&mut call_frame.open_upvalues)
                 .close(&self.stack, &mut self.heap.upvalues);
         }
-        let res = match res {
+        let res = match loop_result {
             Ok(val) => Ok(val),
             Err(mut err) => {
-                let mut frames = Vec::with_capacity(call_frames.len());
+                let mut trace_frames = Vec::with_capacity(call_frames.len());
                 for frame in call_frames.drain(..).rev() {
                     if frame.kind != FrameKind::EvalTrampoline {
-                        frames.push(StackFrame {
+                        trace_frames.push(StackFrame {
                             func: frame.func_val,
                         });
                     }
@@ -214,7 +214,7 @@ impl Vm {
                 }
                 Err(VmError {
                     kind: err,
-                    stack_trace: StackTrace::new(frames),
+                    stack_trace: StackTrace::new(trace_frames),
                 })
             }
         };
@@ -281,17 +281,17 @@ impl Vm {
                         VmErrorKind::StackUnderflow
                     })? = val;
                 }
-                Instruction::Lookup(module, sym) => {
-                    let mod_ref = self
+                Instruction::Lookup(module_id, sym) => {
+                    let module = self
                         .heap
                         .modules
-                        .get(module)
-                        .ok_or_else(|| VmErrorKind::ModuleNotFound(module.clone()))?;
-                    let val = mod_ref
+                        .get(module_id)
+                        .ok_or_else(|| VmErrorKind::ModuleNotFound(module_id.clone()))?;
+                    let val = module
                         .get(*sym)
                         .filter(|v| !matches!(v, Val::Undefined))
                         .ok_or_else(|| VmErrorKind::SymbolNotFound {
-                            module: module.clone(),
+                            module: module_id.clone(),
                             name: *sym,
                         })?;
                     self.stack.push(val);
@@ -304,27 +304,29 @@ impl Vm {
                     })?;
                     self.stack.push(*val);
                 }
-                Instruction::LookupUpvalue(idx) => {
+                Instruction::LookupUpvalue(upvalue_idx) => {
                     let Val::ClosureFunction(closure_handle) = call_frame.func_val else {
                         std::hint::cold_path();
                         return Err(VmErrorKind::StackUnderflow);
                     };
                     let closure = self.heap.closure_functions.get(closure_handle)?;
-                    let upvalue_handle = *closure.upvalues.get(*idx).ok_or_else(|| {
+                    let upvalue_handle = *closure.upvalues.get(*upvalue_idx).ok_or_else(|| {
                         std::hint::cold_path();
                         VmErrorKind::StackUnderflow
                     })?;
                     let upvalue = self.heap.upvalues.get(upvalue_handle)?;
                     let val = match upvalue {
-                        Upvalue::Open(idx) => *self.stack.get(*idx).ok_or_else(|| {
-                            std::hint::cold_path();
-                            VmErrorKind::StackUnderflow
-                        })?,
+                        Upvalue::Open(stack_idx) => {
+                            *self.stack.get(*stack_idx).ok_or_else(|| {
+                                std::hint::cold_path();
+                                VmErrorKind::StackUnderflow
+                            })?
+                        }
                         Upvalue::Closed(val) => *val,
                     };
                     self.stack.push(val);
                 }
-                Instruction::SetUpvalue(idx) => {
+                Instruction::SetUpvalue(upvalue_idx) => {
                     let stack_top = self.stack.last_mut().ok_or_else(|| {
                         std::hint::cold_path();
                         VmErrorKind::StackUnderflow
@@ -336,14 +338,14 @@ impl Vm {
                         return Err(VmErrorKind::StackUnderflow);
                     };
                     let closure = self.heap.closure_functions.get(closure_handle)?;
-                    let upvalue_handle = *closure.upvalues.get(*idx).ok_or_else(|| {
+                    let upvalue_handle = *closure.upvalues.get(*upvalue_idx).ok_or_else(|| {
                         std::hint::cold_path();
                         VmErrorKind::StackUnderflow
                     })?;
                     let upvalue = self.heap.upvalues.get_mut(upvalue_handle)?;
                     match upvalue {
-                        Upvalue::Open(idx) => {
-                            let dst = self.stack.get_mut(*idx).ok_or_else(|| {
+                        Upvalue::Open(stack_idx) => {
+                            let dst = self.stack.get_mut(*stack_idx).ok_or_else(|| {
                                 std::hint::cold_path();
                                 VmErrorKind::StackUnderflow
                             })?;
@@ -352,50 +354,50 @@ impl Vm {
                         Upvalue::Closed(dst) => *dst = val,
                     };
                 }
-                Instruction::Eval(n) => {
-                    let n = *n;
-                    call_frame = self.execute_eval(n, call_frames)?;
+                Instruction::Eval(arg_count) => {
+                    let arg_count = *arg_count;
+                    call_frame = self.execute_eval(arg_count, call_frames)?;
                 }
-                Instruction::Pop(n) => {
-                    let new_len = self.stack.len().saturating_sub(*n);
+                Instruction::Pop(count) => {
+                    let new_len = self.stack.len().saturating_sub(*count);
                     self.stack.truncate(new_len);
                 }
-                Instruction::Jump(n) => {
+                Instruction::Jump(offset) => {
                     call_frame.instruction_idx = call_frame
                         .instruction_idx
-                        .checked_add_signed(*n)
+                        .checked_add_signed(*offset)
                         .ok_or_else(|| {
                             std::hint::cold_path();
                             VmErrorKind::InvalidBytecode
                         })?;
                 }
-                Instruction::JumpIfNot(n) => {
+                Instruction::JumpIfNot(offset) => {
                     let val = self.stack.pop().ok_or_else(|| {
                         std::hint::cold_path();
                         VmErrorKind::StackUnderflow
                     })?;
                     if val.is_falsey() {
-                        call_frame.instruction_idx += *n;
+                        call_frame.instruction_idx += *offset;
                     }
                 }
-                Instruction::JumpIfFalseOrPop(n) => {
+                Instruction::JumpIfFalseOrPop(offset) => {
                     let val = self.stack.last().ok_or_else(|| {
                         std::hint::cold_path();
                         VmErrorKind::StackUnderflow
                     })?;
                     if val.is_falsey() {
-                        call_frame.instruction_idx += *n;
+                        call_frame.instruction_idx += *offset;
                     } else {
                         self.stack.pop();
                     }
                 }
-                Instruction::JumpIfTrueOrPop(n) => {
+                Instruction::JumpIfTrueOrPop(offset) => {
                     let val = self.stack.last().ok_or_else(|| {
                         std::hint::cold_path();
                         VmErrorKind::StackUnderflow
                     })?;
                     if !val.is_falsey() {
-                        call_frame.instruction_idx += *n;
+                        call_frame.instruction_idx += *offset;
                     } else {
                         self.stack.pop();
                     }
@@ -424,8 +426,8 @@ impl Vm {
                     let ModuleId::File(ref path) = module_id else {
                         continue;
                     };
-                    if let Some(m) = self.module(&module_id) {
-                        match m.load_state() {
+                    if let Some(module) = self.module(&module_id) {
+                        match module.load_state() {
                             LoadState::Loaded => continue,
                             LoadState::Loading => {
                                 return Err(VmErrorKind::ModuleLoadError {
@@ -495,10 +497,10 @@ impl Vm {
 
     fn execute_eval<'a>(
         &mut self,
-        n: usize,
+        arg_count: usize,
         call_frames: &'a mut Vec<CallFrame>,
     ) -> Result<&'a mut CallFrame, VmErrorKind> {
-        let stack_start = self.stack.len().checked_sub(n).ok_or_else(|| {
+        let stack_start = self.stack.len().checked_sub(arg_count).ok_or_else(|| {
             std::hint::cold_path();
             VmErrorKind::StackUnderflow
         })?;
@@ -510,7 +512,7 @@ impl Vm {
         let bytecode_function = match &func_val {
             Val::NativeFunction(native_function) => {
                 let args = &self.stack[stack_start..];
-                let ret = native_function
+                let return_val = native_function
                     .eval(&mut self.heap, args)
                     .inspect_err(|_| {
                         let kind = FrameKind::Normal;
@@ -526,7 +528,7 @@ impl Vm {
                             func_val,
                         });
                     })?;
-                self.stack[func_idx] = ret;
+                self.stack[func_idx] = return_val;
                 self.stack.truncate(stack_start);
                 return call_frames.last_mut().ok_or_else(|| {
                     std::hint::cold_path();
@@ -544,7 +546,7 @@ impl Vm {
             }
             other => return Err(VmErrorKind::NotCallable(*other)),
         };
-        bytecode_function.validate_arity(&func_val, n)?;
+        bytecode_function.validate_arity(&func_val, arg_count)?;
         self.stack.extend(std::iter::repeat_n(
             Val::Undefined,
             bytecode_function.locals_count(),
