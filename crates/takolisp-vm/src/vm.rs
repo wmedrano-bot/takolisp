@@ -298,18 +298,17 @@ impl Vm {
                         VmErrorKind::StackUnderflow
                     })? = val;
                 }
-                Instruction::Lookup(module_source, slot) => {
+                Instruction::Lookup(module_handle, slot) => {
                     let module = self
                         .heap
                         .modules
-                        .source_to_id(module_source)
-                        .and_then(|id| self.heap.modules.get(id))
-                        .ok_or_else(|| VmErrorKind::ModuleNotFound(module_source.clone()))?;
+                        .get(*module_handle)
+                        .ok_or(VmErrorKind::ModuleNotFound(None))?;
                     let Some(val) = module.get_slot(*slot) else {
                         std::hint::cold_path();
                         return Err(match module.symbol_for_slot(*slot) {
                             Some(name) => VmErrorKind::SymbolNotFound {
-                                module: module_source.clone(),
+                                module: module.source().clone(),
                                 name,
                             },
                             None => VmErrorKind::InvalidBytecode,
@@ -437,28 +436,31 @@ impl Vm {
                 Instruction::MarkLoaded(module) => {
                     self.heap
                         .modules
-                        .source_to_id(module)
-                        .and_then(|id| self.heap.modules.get_mut(id))
-                        .ok_or_else(|| VmErrorKind::ModuleNotFound(module.clone()))?
+                        .get_mut(*module)
+                        .ok_or(VmErrorKind::ModuleNotFound(None))?
                         .set_load_state(LoadState::Loaded);
                 }
-                Instruction::EnsureLoaded(module_source) => {
-                    let module_source = module_source.clone();
+                Instruction::EnsureLoaded(module_handle) => {
+                    let module = self
+                        .heap
+                        .modules
+                        .get(*module_handle)
+                        .ok_or(VmErrorKind::ModuleNotFound(None))?;
+                    let module_source = module.source().clone();
                     let ModuleSource::File(ref path) = module_source else {
                         continue;
                     };
-                    if let Some(module) = self.module(&module_source) {
-                        match module.load_state() {
-                            LoadState::Loaded => continue,
-                            LoadState::Loading => {
-                                return Err(VmErrorKind::ModuleLoadError {
-                                    path: path.clone(),
-                                    error: Box::new(VmErrorKind::CircularImport(path.clone())),
-                                });
-                            }
-                            LoadState::Unloaded => {}
+                    match module.load_state() {
+                        LoadState::Loaded => continue,
+                        LoadState::Loading => {
+                            return Err(VmErrorKind::ModuleLoadError {
+                                path: path.clone(),
+                                error: Box::new(VmErrorKind::CircularImport(path.clone())),
+                            });
                         }
+                        LoadState::Unloaded => {}
                     }
+                    let module_handle = *module_handle;
                     let bytecode = read_file_to_string(path)
                         .map_err(VmErrorKind::from)
                         .and_then(|source| {
@@ -475,8 +477,8 @@ impl Vm {
                         Val::BytecodeFunction(self.heap.bytecode_functions.insert(bytecode)?);
                     self.heap
                         .modules
-                        .get_or_create(&module_source)
-                        .1
+                        .get_mut(module_handle)
+                        .ok_or(VmErrorKind::ModuleNotFound(None))?
                         .set_load_state(LoadState::Loading);
                     let stack_start = self.stack.len();
                     self.stack
@@ -1674,7 +1676,7 @@ mod tests {
         let mut vm = Vm::new();
         assert_vm_err!(
             vm.eval_str("(import missing)"),
-            VmErrorKind::ModuleNotFound(ModuleSource::internal(symbol!("missing")))
+            VmErrorKind::ModuleNotFound(Some(ModuleSource::internal(symbol!("missing"))))
         );
 
         let err = vm.eval_str("(import nonexistent_module)").unwrap_err();
@@ -1799,7 +1801,7 @@ mod tests {
         let mut vm = Vm::new();
         let global_module = vm.heap.modules.global_module();
         let file_mod = ModuleSource::file("lib/math.tl");
-        vm.heap.modules.get_or_create(&file_mod);
+        let file_handle = vm.heap.modules.get_or_create(&file_mod).0;
         assert!(!vm.module(&file_mod).unwrap().is_loaded());
 
         let func = Val::BytecodeFunction(
@@ -1808,7 +1810,7 @@ mod tests {
                 .insert(
                     BytecodeFunctionBuilder {
                         instructions: vec![
-                            Instruction::MarkLoaded(file_mod.clone()),
+                            Instruction::MarkLoaded(file_handle),
                             Instruction::PushConst(Val::Nil),
                             Instruction::Return,
                         ],
@@ -1828,13 +1830,15 @@ mod tests {
         let mut vm = Vm::new();
         let global_module = vm.heap.modules.global_module();
         let missing_mod = ModuleSource::file("lib/missing.tl");
+        let missing_handle = vm.heap.modules.get_or_create(&missing_mod).0;
+        vm.heap.modules.remove(missing_handle);
         let func = Val::BytecodeFunction(
             vm.heap_mut()
                 .bytecode_functions
                 .insert(
                     BytecodeFunctionBuilder {
                         instructions: vec![
-                            Instruction::MarkLoaded(missing_mod.clone()),
+                            Instruction::MarkLoaded(missing_handle),
                             Instruction::PushConst(Val::Nil),
                             Instruction::Return,
                         ],
@@ -1845,7 +1849,7 @@ mod tests {
                 .unwrap(),
         );
 
-        assert_vm_err!(vm.eval(func, []), VmErrorKind::ModuleNotFound(missing_mod));
+        assert_vm_err!(vm.eval(func, []), VmErrorKind::ModuleNotFound(None));
     }
 
     #[test]
@@ -1910,13 +1914,14 @@ mod tests {
         let mut vm = Vm::new();
         let global_module = vm.heap.modules.global_module();
         let file_mod = ModuleSource::file(&path);
+        let file_handle = vm.heap.modules.get_or_create(&file_mod).0;
         let func = Val::BytecodeFunction(
             vm.heap_mut()
                 .bytecode_functions
                 .insert(
                     BytecodeFunctionBuilder {
                         instructions: vec![
-                            Instruction::EnsureLoaded(file_mod),
+                            Instruction::EnsureLoaded(file_handle),
                             Instruction::Return,
                         ],
                         ..BytecodeFunctionBuilder::new(global_module)
@@ -2474,7 +2479,7 @@ mod tests {
                 Instruction::Return,
             ],
             vec![
-                Instruction::Lookup(ModuleSource::USER, oob),
+                Instruction::Lookup(vm.heap.modules.user_module(), oob),
                 Instruction::Return,
             ],
         ];

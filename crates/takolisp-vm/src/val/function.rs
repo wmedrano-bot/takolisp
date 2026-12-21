@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
-    Handle, Heap, Module, ModuleSource, Slab, Slot,
+    Handle, Heap, Module, Slab, Slot,
     error::VmErrorKind,
     upvalue::{Upvalue, UpvalueSource},
     val::{Symbol, Val},
@@ -186,13 +186,13 @@ impl BytecodeFunctionBuilder {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub enum Instruction {
     PushConst(Val),
     Define(Slot),
     Set(Slot),
     SetLocal(usize),
-    Lookup(ModuleSource, Slot),
+    Lookup(Handle<Module>, Slot),
     LookupLocal(usize),
     LookupUpvalue(usize),
     SetUpvalue(usize),
@@ -203,14 +203,21 @@ pub enum Instruction {
     JumpIfFalseOrPop(usize),
     JumpIfTrueOrPop(usize),
     MakeClosure(Handle<BytecodeFunction>),
-    MarkLoaded(ModuleSource),
-    EnsureLoaded(ModuleSource),
+    MarkLoaded(Handle<Module>),
+    EnsureLoaded(Handle<Module>),
     Return,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instruction_is_small() {
+        // Note: Be careful when optimizing this. Sharing a niche with `Val` may cause slower
+        // `match` in the main loop.
+        assert_eq!(std::mem::size_of::<Instruction>(), 24);
+    }
 
     #[test]
     fn native_functions_compare_equal_only_by_identity() {

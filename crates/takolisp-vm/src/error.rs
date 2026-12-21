@@ -2,7 +2,7 @@ use annotate_snippets::{AnnotationKind, Level, Renderer, Snippet};
 use smol_str::SmolStr;
 
 use crate::{
-    Heap, InvalidHandle, SlabOverflow, Vm,
+    Heap, InvalidHandle, ModuleSource, SlabOverflow, Vm,
     compiler::CompilerError,
     val::{Symbol, SymbolTable, Val},
 };
@@ -15,14 +15,23 @@ pub struct VmError {
 
 impl VmError {
     pub fn formatted<'a>(&'a self, vm: &'a Vm) -> FormattedVmError<'a> {
-        FormattedVmError { err: self, vm }
+        FormattedVmError {
+            err: self,
+            vm,
+            color: false,
+        }
     }
 
-    fn fmt_with(&self, f: &mut std::fmt::Formatter<'_>, vm: Option<&Vm>) -> std::fmt::Result {
-        self.kind.fmt_with(f, vm)?;
+    fn fmt_with(
+        &self,
+        f: &mut std::fmt::Formatter<'_>,
+        vm: Option<&Vm>,
+        color: bool,
+    ) -> std::fmt::Result {
+        self.kind.fmt_with(f, vm, color)?;
         if !self.stack_trace.is_empty() {
             f.write_str("\n")?;
-            self.stack_trace.fmt_with(f, vm)?;
+            self.stack_trace.fmt_with(f, vm, color)?;
         }
         Ok(())
     }
@@ -33,11 +42,20 @@ impl VmError {
 pub struct FormattedVmError<'a> {
     err: &'a VmError,
     vm: &'a Vm,
+    color: bool,
+}
+
+impl FormattedVmError<'_> {
+    /// Enables or disables ANSI color codes in the formatted output.
+    pub fn with_color(mut self, color: bool) -> Self {
+        self.color = color;
+        self
+    }
 }
 
 impl std::fmt::Display for FormattedVmError<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.err.fmt_with(f, Some(self.vm))
+        self.err.fmt_with(f, Some(self.vm), self.color)
     }
 }
 
@@ -65,14 +83,20 @@ impl StackTrace {
         self.frames.is_empty()
     }
 
-    fn fmt_with(&self, f: &mut std::fmt::Formatter<'_>, vm: Option<&Vm>) -> std::fmt::Result {
+    fn fmt_with(
+        &self,
+        f: &mut std::fmt::Formatter<'_>,
+        vm: Option<&Vm>,
+        color: bool,
+    ) -> std::fmt::Result {
         if self.frames.is_empty() {
             return Ok(());
         }
-        f.write_str("stack trace:")?;
+        let s = Style(color);
+        write!(f, "{}stack trace:{}", s.dim(), s.reset())?;
         for (idx, frame) in self.frames.iter().enumerate() {
-            write!(f, "\n  {idx}: ")?;
-            frame.fmt_with(f, vm)?;
+            write!(f, "\n  {}{idx}:{} ", s.dim(), s.reset())?;
+            frame.fmt_with(f, vm, color)?;
         }
         Ok(())
     }
@@ -80,7 +104,7 @@ impl StackTrace {
 
 impl std::fmt::Display for StackTrace {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.fmt_with(f, None)
+        self.fmt_with(f, None, false)
     }
 }
 
@@ -90,7 +114,7 @@ pub struct StackFrame {
 }
 
 impl StackFrame {
-    pub fn module<'a>(&self, heap: &'a Heap) -> Option<&'a crate::ModuleSource> {
+    pub fn module<'a>(&self, heap: &'a Heap) -> Option<&'a ModuleSource> {
         let module_handle = match &self.func {
             Val::BytecodeFunction(handle) => {
                 heap.bytecode_functions.get(*handle).ok()?.module_handle()
@@ -107,15 +131,23 @@ impl StackFrame {
         heap.modules.get(module_handle).map(crate::Module::source)
     }
 
-    fn fmt_with(&self, f: &mut std::fmt::Formatter<'_>, vm: Option<&Vm>) -> std::fmt::Result {
+    fn fmt_with(
+        &self,
+        f: &mut std::fmt::Formatter<'_>,
+        vm: Option<&Vm>,
+        color: bool,
+    ) -> std::fmt::Result {
         let heap = vm.map(Vm::heap);
+        let s = Style(color);
+        f.write_str(s.bold())?;
         self.func.fmt_display(f, heap)?;
+        f.write_str(s.reset())?;
         if let Some(heap) = heap
             && let Some(module) = self.module(heap)
         {
-            f.write_str(" (")?;
+            write!(f, " {}(", s.cyan())?;
             module.fmt_with(f, Some(&heap.symbols))?;
-            f.write_str(")")?;
+            write!(f, "){}", s.reset())?;
         }
         Ok(())
     }
@@ -123,7 +155,7 @@ impl StackFrame {
 
 impl std::fmt::Display for StackFrame {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.fmt_with(f, None)
+        self.fmt_with(f, None, false)
     }
 }
 
@@ -138,7 +170,7 @@ impl From<VmErrorKind> for VmError {
 
 impl std::fmt::Display for VmError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.fmt_with(f, None)
+        self.fmt_with(f, None, false)
     }
 }
 
@@ -174,20 +206,20 @@ pub enum VmErrorKind {
         expected: &'static str,
         actual: Val,
     },
-    ModuleNotFound(crate::ModuleSource),
+    ModuleNotFound(Option<ModuleSource>),
     ImportNotFound {
-        module: crate::ModuleSource,
+        module: ModuleSource,
         alias: Symbol,
     },
     DefineNotAtTopLevel,
     ImportNotAtTopLevel,
     ImportAliasConflict {
         alias: Symbol,
-        existing: crate::ModuleSource,
-        new: crate::ModuleSource,
+        existing: ModuleSource,
+        new: ModuleSource,
     },
     SymbolNotFound {
-        module: crate::ModuleSource,
+        module: ModuleSource,
         name: Symbol,
     },
     ParseError {
@@ -205,15 +237,22 @@ pub enum VmErrorKind {
 }
 
 impl VmErrorKind {
-    fn fmt_with(&self, f: &mut std::fmt::Formatter<'_>, vm: Option<&Vm>) -> std::fmt::Result {
+    fn fmt_with(
+        &self,
+        f: &mut std::fmt::Formatter<'_>,
+        vm: Option<&Vm>,
+        color: bool,
+    ) -> std::fmt::Result {
+        let s = Style(color);
         match self {
             VmErrorKind::StackUnderflow => f.write_str("stack underflow"),
             VmErrorKind::StackOverflow => f.write_str("stack overflow"),
             VmErrorKind::HeapOverflow => f.write_str("heap overflow"),
             VmErrorKind::InvalidHandle => f.write_str("invalid handle"),
             VmErrorKind::NotCallable(val) => {
-                f.write_str("value is not callable: ")?;
-                val.fmt_display(f, vm.map(Vm::heap))
+                write!(f, "value is not callable: {}", s.yellow())?;
+                val.fmt_display(f, vm.map(Vm::heap))?;
+                f.write_str(s.reset())
             }
             VmErrorKind::MissingArgument => f.write_str("missing argument"),
             VmErrorKind::TooManyArguments => f.write_str("too many arguments"),
@@ -227,33 +266,68 @@ impl VmErrorKind {
                 } else {
                     "arguments"
                 };
+                f.write_str(s.bold())?;
                 func.fmt_display(f, vm.map(Vm::heap))?;
-                write!(f, ": expected {expected} {noun}, got {actual}")
+                write!(
+                    f,
+                    "{}: expected {}{expected}{} {noun}, got {}{actual}{}",
+                    s.reset(),
+                    s.yellow(),
+                    s.reset(),
+                    s.yellow(),
+                    s.reset()
+                )
             }
             VmErrorKind::IntegerOverflow => f.write_str("integer overflow"),
             VmErrorKind::DivisionByZero => f.write_str("division by zero"),
             VmErrorKind::IndexOutOfBounds { index, len } => {
-                write!(f, "index {index} out of bounds for length {len}")
+                write!(
+                    f,
+                    "index {}{index}{} out of bounds for length {}{len}{}",
+                    s.yellow(),
+                    s.reset(),
+                    s.yellow(),
+                    s.reset()
+                )
             }
             VmErrorKind::InvalidValue { expected, actual } => {
-                write!(f, "invalid value: expected {expected}, got ")?;
-                actual.fmt_display(f, vm.map(Vm::heap))
+                write!(
+                    f,
+                    "invalid value: expected {}{expected}{}, got {}",
+                    s.yellow(),
+                    s.reset(),
+                    s.yellow()
+                )?;
+                actual.fmt_display(f, vm.map(Vm::heap))?;
+                f.write_str(s.reset())
             }
             VmErrorKind::BorrowConflict => f.write_str("value is already borrowed"),
             VmErrorKind::InvalidType { expected, actual } => {
-                write!(f, "invalid type: expected {expected}, got ")?;
-                actual.fmt_display(f, vm.map(Vm::heap))
+                write!(
+                    f,
+                    "invalid type: expected {}{expected}{}, got {}",
+                    s.yellow(),
+                    s.reset(),
+                    s.yellow()
+                )?;
+                actual.fmt_display(f, vm.map(Vm::heap))?;
+                f.write_str(s.reset())
             }
-            VmErrorKind::ModuleNotFound(id) => {
-                f.write_str("module not found: ")?;
-                id.fmt_with(f, vm.map(|v| &v.heap().symbols))
-            }
+            VmErrorKind::ModuleNotFound(id) => match id {
+                Some(id) => {
+                    write!(f, "module not found: {}", s.cyan())?;
+                    id.fmt_with(f, vm.map(|v| &v.heap().symbols))?;
+                    f.write_str(s.reset())
+                }
+                None => f.write_str("module not found"),
+            },
             VmErrorKind::ImportNotFound { module, alias } => {
                 let symbols = vm.map(|v| &v.heap().symbols);
-                f.write_str("no import named `")?;
+                write!(f, "no import named {}`", s.yellow())?;
                 fmt_symbol(f, *alias, symbols)?;
-                f.write_str("` in module ")?;
-                module.fmt_with(f, symbols)
+                write!(f, "`{} in module {}", s.reset(), s.cyan())?;
+                module.fmt_with(f, symbols)?;
+                f.write_str(s.reset())
             }
             VmErrorKind::DefineNotAtTopLevel => f.write_str("define is only allowed at top level"),
             VmErrorKind::ImportNotAtTopLevel => f.write_str("import is only allowed at top level"),
@@ -263,37 +337,76 @@ impl VmErrorKind {
                 new,
             } => {
                 let symbols = vm.map(|v| &v.heap().symbols);
-                f.write_str("import alias `")?;
+                write!(f, "import alias {}`", s.yellow())?;
                 fmt_symbol(f, *alias, symbols)?;
-                f.write_str("` is already bound to ")?;
+                write!(f, "`{} is already bound to {}", s.reset(), s.cyan())?;
                 existing.fmt_with(f, symbols)?;
-                f.write_str(", cannot rebind to ")?;
-                new.fmt_with(f, symbols)
+                write!(f, "{}, cannot rebind to {}", s.reset(), s.cyan())?;
+                new.fmt_with(f, symbols)?;
+                f.write_str(s.reset())
             }
             VmErrorKind::SymbolNotFound { module, name } => {
                 let symbols = vm.map(|v| &v.heap().symbols);
-                f.write_str("symbol `")?;
+                write!(f, "symbol {}`", s.yellow())?;
                 fmt_symbol(f, *name, symbols)?;
-                f.write_str("` not found in module ")?;
-                module.fmt_with(f, symbols)
+                write!(f, "`{} not found in module {}", s.reset(), s.cyan())?;
+                module.fmt_with(f, symbols)?;
+                f.write_str(s.reset())
             }
             VmErrorKind::ParseError { source, error } => {
                 let title = format!("parse error: {}", error.kind());
-                format_source_span(f, source, error.span(), &title)
+                format_source_span(f, source, error.span(), &title, color)
             }
-            VmErrorKind::IoError(err) => write!(f, "{err}"),
+            VmErrorKind::IoError(err) => err.fmt_with(f, color),
             VmErrorKind::CircularImport(path) => {
-                write!(f, "circular import of {}", path.display())
+                write!(
+                    f,
+                    "circular import of {}{}{}",
+                    s.cyan(),
+                    path.display(),
+                    s.reset()
+                )
             }
             VmErrorKind::ModuleLoadError { path, error } => {
-                write!(f, "failed to load {}: ", path.display())?;
-                error.fmt_with(f, vm)
+                write!(
+                    f,
+                    "failed to load {}{}{}: ",
+                    s.cyan(),
+                    path.display(),
+                    s.reset()
+                )?;
+                error.fmt_with(f, vm, color)
             }
             VmErrorKind::InvalidBytecode => {
                 write!(f, "invalid bytecode")
             }
             VmErrorKind::NotImplemented(feature) => write!(f, "not implemented: {feature}"),
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Style(bool);
+
+impl Style {
+    fn reset(self) -> &'static str {
+        if self.0 { "\x1b[0m" } else { "" }
+    }
+
+    fn bold(self) -> &'static str {
+        if self.0 { "\x1b[1m" } else { "" }
+    }
+
+    fn dim(self) -> &'static str {
+        if self.0 { "\x1b[2m" } else { "" }
+    }
+
+    fn yellow(self) -> &'static str {
+        if self.0 { "\x1b[33m" } else { "" }
+    }
+
+    fn cyan(self) -> &'static str {
+        if self.0 { "\x1b[36m" } else { "" }
     }
 }
 
@@ -310,7 +423,7 @@ fn fmt_symbol(
 
 impl std::fmt::Display for VmErrorKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.fmt_with(f, None)
+        self.fmt_with(f, None, false)
     }
 }
 
@@ -319,7 +432,7 @@ impl std::error::Error for VmErrorKind {}
 impl From<CompilerError> for VmErrorKind {
     fn from(err: CompilerError) -> Self {
         match err {
-            CompilerError::ModuleNotFound(id) => VmErrorKind::ModuleNotFound(id),
+            CompilerError::ModuleNotFound(id) => VmErrorKind::ModuleNotFound(Some(id)),
             CompilerError::ImportNotFound { module, alias } => {
                 VmErrorKind::ImportNotFound { module, alias }
             }
@@ -376,20 +489,45 @@ impl From<IoError> for VmErrorKind {
     }
 }
 
-impl std::fmt::Display for IoError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl IoError {
+    fn fmt_with(&self, f: &mut std::fmt::Formatter<'_>, color: bool) -> std::fmt::Result {
+        let s = Style(color);
         match self {
             IoError::ReadFile { path, kind } => {
-                write!(f, "could not read {}: {kind}", path.display())
+                write!(
+                    f,
+                    "could not read {}{}{}: {kind}",
+                    s.cyan(),
+                    path.display(),
+                    s.reset()
+                )
             }
             IoError::WriteFile { path, kind } => {
-                write!(f, "could not write {}: {kind}", path.display())
+                write!(
+                    f,
+                    "could not write {}{}{}: {kind}",
+                    s.cyan(),
+                    path.display(),
+                    s.reset()
+                )
             }
             IoError::CreateDir { path, kind } => {
-                write!(f, "could not create directory {}: {kind}", path.display())
+                write!(
+                    f,
+                    "could not create directory {}{}{}: {kind}",
+                    s.cyan(),
+                    path.display(),
+                    s.reset()
+                )
             }
             IoError::WriteStdout(kind) => write!(f, "could not write to stdout: {kind}"),
         }
+    }
+}
+
+impl std::fmt::Display for IoError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.fmt_with(f, false)
     }
 }
 
@@ -398,6 +536,7 @@ fn format_source_span(
     source: &str,
     span: crate::tokenizer::Span,
     title: &str,
+    color: bool,
 ) -> std::fmt::Result {
     let start = source.floor_char_boundary(span.start.min(source.len()));
     let end = source.ceil_char_boundary(span.end.clamp(start, source.len()));
@@ -405,7 +544,12 @@ fn format_source_span(
         .no_name()
         .primary_title(title)
         .element(Snippet::source(source).annotation(AnnotationKind::Primary.span(start..end)))];
-    f.write_str(&Renderer::plain().render(report))
+    let renderer = if color {
+        Renderer::styled()
+    } else {
+        Renderer::plain()
+    };
+    f.write_str(&renderer.render(report))
 }
 
 #[cfg(test)]
@@ -636,5 +780,27 @@ mod tests {
         );
         assert!(err.to_string().contains("#<symbol#"));
         assert!(err.to_string().contains("#<fn#"));
+    }
+
+    #[test]
+    fn formatted_with_color_styles_parse_error_and_stack_trace() {
+        let mut vm = Vm::new();
+
+        let parse_err = vm.eval_str("(define m.x 1)").unwrap_err();
+        let plain_parse = parse_err.formatted(&vm).with_color(false).to_string();
+        let colored_parse = parse_err.formatted(&vm).with_color(true).to_string();
+        assert!(!plain_parse.contains('\x1b'));
+        assert!(colored_parse.contains('\x1b'));
+        assert!(colored_parse.contains("parse error: invalid define target"));
+
+        let runtime_err = vm
+            .eval_str("(define (boom) missing-symbol)\n(boom)")
+            .unwrap_err();
+        let colored_runtime = runtime_err.formatted(&vm).with_color(true).to_string();
+        assert!(colored_runtime.contains("\x1b[33m`missing-symbol`\x1b[0m"));
+        assert!(colored_runtime.contains("\x1b[36muser\x1b[0m"));
+        assert!(colored_runtime.contains("\x1b[2mstack trace:\x1b[0m"));
+        assert!(colored_runtime.contains("\x1b[1m#<fn boom>\x1b[0m"));
+        assert!(colored_runtime.contains("\x1b[36m(user)\x1b[0m"));
     }
 }

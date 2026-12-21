@@ -185,7 +185,7 @@ impl<'a> Compiler<'a> {
         match &self.module_source {
             ModuleSource::File(_) => {
                 self.compile_root(ast, false)?;
-                self.push(Instruction::MarkLoaded(self.module_source.clone()));
+                self.push(Instruction::MarkLoaded(self.module_handle));
                 self.push(Instruction::Return);
                 Ok(self.into_bytecode())
             }
@@ -376,7 +376,8 @@ impl<'a> Compiler<'a> {
             AstKind::Let { bindings, body } => return self.compile_let(bindings, body, tail_call),
             AstKind::Import { module, .. } => {
                 if matches!(module, ModuleSource::File(_)) {
-                    self.push(Instruction::EnsureLoaded(module.clone()));
+                    let (module_handle, _) = self.heap.modules.get_or_create(module);
+                    self.push(Instruction::EnsureLoaded(module_handle));
                 }
                 self.compile_const(Val::Nil);
             }
@@ -440,19 +441,15 @@ impl<'a> Compiler<'a> {
                 .source_to_id(&self.module_source)
                 .and_then(|id| self.heap.modules.get(id))
                 .ok_or_else(|| CompilerError::ModuleNotFound(self.module_source.clone()))?;
-            let target_module = current_module.get_import(alias).cloned().ok_or_else(|| {
+            let module_source = current_module.get_import(alias).cloned().ok_or_else(|| {
                 CompilerError::ImportNotFound {
                     module: self.module_source.clone(),
                     alias,
                 }
             })?;
-            let slot = self
-                .heap
-                .modules
-                .get_or_create(&target_module)
-                .1
-                .declare(name);
-            self.push(Instruction::Lookup(target_module, slot));
+            let (module_handle, module) = self.heap.modules.get_or_create(&module_source);
+            let slot = module.declare(name);
+            self.push(Instruction::Lookup(module_handle, slot));
             return Ok(());
         }
 
@@ -489,14 +486,14 @@ impl<'a> Compiler<'a> {
             } else {
                 self.module_source.clone()
             };
-        let slot = self
+        let (module_handle, module) = self
             .heap
             .modules
             .source_to_id(&target_module)
-            .and_then(|id| self.heap.modules.get_mut(id))
-            .ok_or_else(|| CompilerError::ModuleNotFound(target_module.clone()))?
-            .declare(name);
-        self.push(Instruction::Lookup(target_module, slot));
+            .and_then(|id| Some((id, self.heap.modules.get_mut(id)?)))
+            .ok_or_else(|| CompilerError::ModuleNotFound(target_module.clone()))?;
+        let slot = module.declare(name);
+        self.push(Instruction::Lookup(module_handle, slot));
         Ok(())
     }
 
@@ -759,7 +756,7 @@ mod tests {
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleSource::GLOBAL, slot),
+                Instruction::Lookup(heap.modules.global_module(), slot),
                 Instruction::Return
             ]
         );
@@ -790,7 +787,7 @@ mod tests {
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleSource::USER, slot),
+                Instruction::Lookup(heap.modules.user_module(), slot),
                 Instruction::Return
             ]
         );
@@ -818,7 +815,7 @@ mod tests {
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleSource::USER, slot),
+                Instruction::Lookup(heap.modules.user_module(), slot),
                 Instruction::Return
             ]
         );
@@ -901,7 +898,7 @@ mod tests {
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleSource::USER, plus),
+                Instruction::Lookup(heap.modules.user_module(), plus),
                 Instruction::PushConst(Val::Int(1)),
                 Instruction::PushConst(Val::Int(2)),
                 Instruction::Pop(2),
@@ -978,7 +975,7 @@ mod tests {
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleSource::USER, plus),
+                Instruction::Lookup(heap.modules.user_module(), plus),
                 Instruction::PushConst(Val::Int(1)),
                 Instruction::JumpIfFalseOrPop(1),
                 Instruction::PushConst(Val::Int(2)),
@@ -1057,7 +1054,7 @@ mod tests {
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleSource::USER, plus),
+                Instruction::Lookup(heap.modules.user_module(), plus),
                 Instruction::PushConst(Val::Bool(false)),
                 Instruction::JumpIfTrueOrPop(1),
                 Instruction::PushConst(Val::Int(2)),
@@ -1124,7 +1121,7 @@ mod tests {
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleSource::USER, plus),
+                Instruction::Lookup(heap.modules.user_module(), plus),
                 Instruction::PushConst(Val::Bool(true)),
                 Instruction::JumpIfNot(2),
                 Instruction::PushConst(Val::Int(1)),
@@ -1153,7 +1150,7 @@ mod tests {
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleSource::USER, plus),
+                Instruction::Lookup(heap.modules.user_module(), plus),
                 Instruction::PushConst(Val::Bool(true)),
                 Instruction::JumpIfNot(1),
                 Instruction::Jump(-3),
@@ -1181,7 +1178,7 @@ mod tests {
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleSource::USER, plus),
+                Instruction::Lookup(heap.modules.user_module(), plus),
                 Instruction::PushConst(Val::Bool(true)),
                 Instruction::JumpIfNot(5),
                 Instruction::PushConst(Val::Int(1)),
@@ -1213,7 +1210,7 @@ mod tests {
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleSource::USER, plus),
+                Instruction::Lookup(heap.modules.user_module(), plus),
                 Instruction::PushConst(Val::Int(1)),
                 Instruction::PushConst(Val::Int(2)),
                 Instruction::Eval(2),
@@ -1251,7 +1248,7 @@ mod tests {
             &BytecodeFunctionBuilder {
                 parameters: vec![symbol!("x"), symbol!("y")],
                 instructions: vec![
-                    Instruction::Lookup(ModuleSource::USER, plus),
+                    Instruction::Lookup(heap.modules.user_module(), plus),
                     Instruction::LookupLocal(0),
                     Instruction::LookupLocal(1),
                     Instruction::Eval(2),
@@ -1307,8 +1304,8 @@ mod tests {
             &BytecodeFunctionBuilder {
                 parameters: vec![symbol!("y")],
                 instructions: vec![
-                    Instruction::Lookup(module.clone(), plus),
-                    Instruction::Lookup(module, z),
+                    Instruction::Lookup(module_handle, plus),
+                    Instruction::Lookup(module_handle, z),
                     Instruction::LookupLocal(0),
                     Instruction::Eval(2),
                     Instruction::Return,
@@ -1391,7 +1388,7 @@ mod tests {
         assert_eq!(
             inner.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleSource::USER, plus),
+                Instruction::Lookup(heap.modules.user_module(), plus),
                 Instruction::LookupUpvalue(0),
                 Instruction::LookupUpvalue(1),
                 Instruction::LookupUpvalue(0),
@@ -1765,18 +1762,20 @@ mod tests {
             .compile(&expr)
             .unwrap();
 
+        let file_source = ModuleSource::file("path/to/file.tl");
+        let file_handle = heap.modules.source_to_id(&file_source).unwrap();
         assert_eq!(
             heap.modules
                 .source_to_id(&current)
                 .and_then(|id| heap.modules.get(id))
                 .unwrap()
                 .get_import(symbol!("f")),
-            Some(&ModuleSource::file("path/to/file.tl"))
+            Some(&file_source)
         );
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::EnsureLoaded(ModuleSource::file("path/to/file.tl")),
+                Instruction::EnsureLoaded(file_handle),
                 Instruction::PushConst(Val::Nil),
                 Instruction::Return,
             ]
@@ -1887,15 +1886,15 @@ mod tests {
             .unwrap();
         let instructions = bytecode.instructions();
 
+        let current_handle = heap.modules.source_to_id(&current).unwrap();
         let g = heap
             .modules
-            .source_to_id(&current)
-            .and_then(|id| heap.modules.get(id))
+            .get(current_handle)
             .unwrap()
             .slot(symbol!("g"))
             .unwrap();
         assert_eq!(instructions.last(), Some(&Instruction::Return));
-        assert!(instructions.contains(&Instruction::Lookup(current.clone(), g)));
+        assert!(instructions.contains(&Instruction::Lookup(current_handle, g)));
         let Val::BytecodeFunction(f_handle) = (match &instructions[0] {
             Instruction::PushConst(val) => val,
             other => panic!("expected PushConst, got {other:?}"),
@@ -1905,7 +1904,7 @@ mod tests {
         let f = heap.bytecode_functions.get(*f_handle).unwrap();
         assert_eq!(
             f.instructions().as_ref(),
-            &[Instruction::Lookup(current, g), Instruction::Return]
+            &[Instruction::Lookup(current_handle, g), Instruction::Return]
         );
     }
 
@@ -1924,19 +1923,19 @@ mod tests {
             .unwrap();
 
         let math_source = ModuleSource::file("lib/math.tl");
+        let math_handle = heap.modules.source_to_id(&math_source).unwrap();
         let add = heap
             .modules
-            .source_to_id(&math_source)
-            .and_then(|id| heap.modules.get(id))
+            .get(math_handle)
             .unwrap()
             .slot(symbol!("add"))
             .unwrap();
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::EnsureLoaded(math_source.clone()),
+                Instruction::EnsureLoaded(math_handle),
                 Instruction::PushConst(Val::Nil),
-                Instruction::Lookup(math_source, add),
+                Instruction::Lookup(math_handle, add),
                 Instruction::Return,
             ]
         );
@@ -1979,17 +1978,17 @@ mod tests {
             panic!("expected BytecodeFunction");
         };
         let math_source = ModuleSource::file("lib/math.tl");
+        let math_handle = heap.modules.source_to_id(&math_source).unwrap();
         let add = heap
             .modules
-            .source_to_id(&math_source)
-            .and_then(|id| heap.modules.get(id))
+            .get(math_handle)
             .unwrap()
             .slot(symbol!("add"))
             .unwrap();
         let f = heap.bytecode_functions.get(*f_handle).unwrap();
         assert_eq!(
             f.instructions().as_ref(),
-            &[Instruction::Lookup(math_source, add), Instruction::Return]
+            &[Instruction::Lookup(math_handle, add), Instruction::Return]
         );
     }
 
@@ -2004,10 +2003,10 @@ mod tests {
             .compile(&expr)
             .unwrap();
 
+        let math_handle = heap.modules.source_to_id(&math_source).unwrap();
         let add = heap
             .modules
-            .source_to_id(&math_source)
-            .and_then(|id| heap.modules.get(id))
+            .get(math_handle)
             .unwrap()
             .slot(symbol!("add"))
             .unwrap();
@@ -2015,7 +2014,7 @@ mod tests {
             bytecode.instructions().as_ref(),
             &[
                 Instruction::PushConst(Val::Nil),
-                Instruction::Lookup(math_source, add),
+                Instruction::Lookup(math_handle, add),
                 Instruction::Return,
             ]
         );
@@ -2111,6 +2110,7 @@ mod tests {
         let file_func = Compiler::for_module(file_mod.clone(), &mut heap)
             .compile_module(&file_expr)
             .unwrap();
+        let file_handle = heap.modules.source_to_id(&file_mod).unwrap();
         assert_eq!(
             file_func.instructions().as_ref(),
             &[
@@ -2119,7 +2119,7 @@ mod tests {
                 Instruction::PushConst(Val::Int(1)),
                 Instruction::Jump(1),
                 Instruction::PushConst(Val::Int(2)),
-                Instruction::MarkLoaded(file_mod),
+                Instruction::MarkLoaded(file_handle),
                 Instruction::Return,
             ]
         );
@@ -2163,7 +2163,7 @@ mod tests {
                 Instruction::SetLocal(0),
                 Instruction::PushConst(Val::Int(2)),
                 Instruction::SetLocal(1),
-                Instruction::Lookup(ModuleSource::USER, plus),
+                Instruction::Lookup(heap.modules.user_module(), plus),
                 Instruction::LookupLocal(0),
                 Instruction::LookupLocal(1),
                 Instruction::Eval(2),
@@ -2191,7 +2191,7 @@ mod tests {
         assert_eq!(
             non_tail_func.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleSource::USER, plus),
+                Instruction::Lookup(heap.modules.user_module(), plus),
                 Instruction::PushConst(Val::Int(1)),
                 Instruction::PushConst(Val::Int(2)),
                 Instruction::SetLocal(0),
@@ -2256,10 +2256,10 @@ mod tests {
                 parameters: vec![symbol!("a")],
                 locals_count: 2,
                 instructions: vec![
-                    Instruction::Lookup(ModuleSource::USER, plus),
+                    Instruction::Lookup(heap.modules.user_module(), plus),
                     Instruction::PushConst(Val::Int(1)),
                     Instruction::SetLocal(1),
-                    Instruction::Lookup(ModuleSource::USER, plus),
+                    Instruction::Lookup(heap.modules.user_module(), plus),
                     Instruction::LookupLocal(0),
                     Instruction::LookupLocal(1),
                     Instruction::Eval(2),
@@ -2456,7 +2456,7 @@ mod tests {
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleSource::USER, f),
+                Instruction::Lookup(heap.modules.user_module(), f),
                 Instruction::PushConst(Val::Int(1)),
                 Instruction::Pop(1),
                 Instruction::PushConst(Val::Nil),
@@ -2504,7 +2504,7 @@ mod tests {
         assert_eq!(
             bytecode.instructions().as_ref(),
             &[
-                Instruction::Lookup(ModuleSource::USER, f),
+                Instruction::Lookup(heap.modules.user_module(), f),
                 Instruction::PushConst(Val::Bool(true)),
                 Instruction::JumpIfNot(4),
                 Instruction::PushConst(Val::Int(1)),

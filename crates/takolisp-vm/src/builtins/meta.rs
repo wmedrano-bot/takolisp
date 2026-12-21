@@ -71,7 +71,7 @@ fn docstring_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
                 .source_to_id(&module_source)
                 .and_then(|id| heap.modules.get(id))
                 .filter(|module| module.is_loaded())
-                .ok_or_else(|| VmErrorKind::ModuleNotFound(module_source.clone()))?;
+                .ok_or_else(|| VmErrorKind::ModuleNotFound(Some(module_source.clone())))?;
             let val = module.get(name).ok_or(VmErrorKind::SymbolNotFound {
                 module: module_source,
                 name,
@@ -119,7 +119,7 @@ fn bindings_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
         .source_to_id(&module_source)
         .and_then(|id| heap.modules.get(id))
         .filter(|module| module.is_loaded())
-        .ok_or(VmErrorKind::ModuleNotFound(module_source))?;
+        .ok_or(VmErrorKind::ModuleNotFound(Some(module_source)))?;
     let mut symbols: Vec<Symbol> = module.bindings().map(|(sym, _)| sym).collect();
     symbols.sort_by(|a, b| heap.symbols.resolve(a).cmp(&heap.symbols.resolve(b)));
     Ok(Val::list(
@@ -368,11 +368,11 @@ mod tests {
         vm.eval_str("(import meta)").unwrap();
         assert_vm_err!(
             vm.eval_str("(meta.bindings 'missing)"),
-            VmErrorKind::ModuleNotFound(ModuleSource::internal(symbol!("missing")))
+            VmErrorKind::ModuleNotFound(Some(ModuleSource::internal(symbol!("missing"))))
         );
         assert_vm_err!(
             vm.eval_str(r#"(meta.bindings "missing.tl")"#),
-            VmErrorKind::ModuleNotFound(ModuleSource::file("missing.tl"))
+            VmErrorKind::ModuleNotFound(Some(ModuleSource::file("missing.tl")))
         );
     }
 
@@ -535,11 +535,11 @@ mod tests {
         vm.eval_str("(import meta)").unwrap();
         assert_vm_err!(
             vm.eval_str("(meta.docstring 'missing 'x)"),
-            VmErrorKind::ModuleNotFound(ModuleSource::internal(symbol!("missing")))
+            VmErrorKind::ModuleNotFound(Some(ModuleSource::internal(symbol!("missing"))))
         );
         assert_vm_err!(
             vm.eval_str(r#"(meta.docstring "missing.tl" 'x)"#),
-            VmErrorKind::ModuleNotFound(ModuleSource::file("missing.tl"))
+            VmErrorKind::ModuleNotFound(Some(ModuleSource::file("missing.tl")))
         );
     }
 
@@ -588,15 +588,15 @@ mod tests {
         );
         assert_vm_err!(
             unloaded_bindings,
-            VmErrorKind::ModuleNotFound(ModuleSource::file("lib/unloaded.tl"))
+            VmErrorKind::ModuleNotFound(Some(ModuleSource::file("lib/unloaded.tl")))
         );
         assert_vm_err!(
             failed_bindings,
-            VmErrorKind::ModuleNotFound(ModuleSource::file(&path))
+            VmErrorKind::ModuleNotFound(Some(ModuleSource::file(&path)))
         );
         assert_vm_err!(
             failed_docstring,
-            VmErrorKind::ModuleNotFound(ModuleSource::file(&path))
+            VmErrorKind::ModuleNotFound(Some(ModuleSource::file(&path)))
         );
     }
 
@@ -647,7 +647,9 @@ mod tests {
                 res,
                 VmErrorKind::ModuleLoadError {
                     path: probe_path.clone(),
-                    error: Box::new(VmErrorKind::ModuleNotFound(ModuleSource::file(&probe_path))),
+                    error: Box::new(VmErrorKind::ModuleNotFound(Some(ModuleSource::file(
+                        &probe_path
+                    )))),
                 }
             );
         }
