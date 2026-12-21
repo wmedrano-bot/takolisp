@@ -17,12 +17,13 @@ Guidelines for AI agents working in the `takolisp` repository.
   cargo bench --no-run
   ```
 
-When adding or modifying functionality, add or update unit tests in the corresponding module and ensure `cargo test` passes before finishing.
+Ensure `cargo test` passes before finishing. Temporary tests written while debugging or verifying a change are welcome, but prune them before finishing unless they add lasting regression value.
 
 ### Test Design & Naming
 
-- Test behaviors, not methods.
-- Each unit test should test a single behavior.
+- Test behaviors, not methods; each test should verify a single behavior.
+- Prefer testing at the highest practical level (e.g., VM/public API). Don't duplicate coverage with lower-level unit tests unless isolating a subtle invariant or edge case that's hard to trigger from above.
+- Only keep tests that guard against realistic, non-obvious regressions. Skip trivial getters/constructors, thin wrappers, static `Display` strings, and re-testing shared validation (like arity checks) on every caller.
 - Use the `<scenario>_<expectation>` naming scheme.
 
 ## Formatting & Linting
