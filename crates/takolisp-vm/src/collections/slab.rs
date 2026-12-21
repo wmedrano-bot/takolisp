@@ -65,6 +65,17 @@ impl<T> Slab<T> {
         }
     }
 
+    pub fn remove(&mut self, handle: Handle<T>) -> Option<T> {
+        let entry = self.entries.get_mut(handle.index as usize)?;
+        if entry.generation != handle.generation {
+            std::hint::cold_path();
+            return None;
+        }
+        let value = entry.value.take()?;
+        entry.generation = entry.generation.wrapping_add(1);
+        Some(value)
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (Handle<T>, &T)> {
         self.entries.iter().enumerate().flat_map(|(idx, entry)| {
             entry
@@ -236,5 +247,17 @@ mod tests {
     fn slab_errors_display_human_readable_messages() {
         assert_eq!(SlabOverflow.to_string(), "slab overflow");
         assert_eq!(InvalidHandle.to_string(), "invalid handle");
+    }
+
+    #[test]
+    fn removing_valid_handle_returns_value_and_invalidates_handle() {
+        let mut slab: Slab<SmolStr> = Slab::default();
+        let handle = slab.insert(SmolStr::new("alpha")).unwrap();
+
+        assert_eq!(slab.remove(handle), Some(SmolStr::new("alpha")));
+        assert_eq!(slab.remove(handle), None);
+        assert_eq!(slab.get(handle), Err(InvalidHandle));
+        assert_eq!(slab.get_mut(handle), Err(InvalidHandle));
+        assert_eq!(slab.iter().count(), 0);
     }
 }

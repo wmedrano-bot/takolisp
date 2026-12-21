@@ -3,7 +3,10 @@ use std::{
     path::{Component, PathBuf},
 };
 
-use crate::val::{Symbol, SymbolTable, Val};
+use crate::{
+    Handle, Slab,
+    val::{Symbol, SymbolTable, Val},
+};
 
 // TODO: Refactor `ModuleSource` to avoid exposing raw normalized filesystem paths
 // (for example, to runtime introspection APIs such as `meta.modules`).
@@ -232,38 +235,60 @@ impl Module {
 
 #[derive(Clone, Debug, Default)]
 pub struct ModuleRegistry {
-    source_to_module: HashMap<ModuleSource, Module>,
+    source_to_handle: HashMap<ModuleSource, Handle<Module>>,
+    modules: Slab<Module>,
 }
 
 impl ModuleRegistry {
     pub fn get(&self, source: &ModuleSource) -> Option<&Module> {
-        self.source_to_module.get(source)
+        let handle = *self.source_to_handle.get(source)?;
+        self.modules.get(handle).ok()
     }
 
     pub fn get_mut(&mut self, source: &ModuleSource) -> Option<&mut Module> {
-        self.source_to_module.get_mut(source)
+        let handle = *self.source_to_handle.get(source)?;
+        self.modules.get_mut(handle).ok()
     }
 
     pub fn get_or_create(&mut self, source: &ModuleSource) -> &mut Module {
-        if !self.source_to_module.contains_key(source) {
-            self.insert(Module::new(source.clone()));
-        }
-        self.source_to_module
-            .get_mut(source)
-            .expect("module must exist after insert")
+        let handle = match self.source_to_handle.get(source) {
+            Some(h) => *h,
+            None => {
+                let handle = self.modules.insert(Module::new(source.clone())).unwrap();
+                self.source_to_handle.insert(source.clone(), handle);
+                handle
+            }
+        };
+        // TODO: Avoid unwrap
+        self.modules.get_mut(handle).unwrap()
     }
 
     pub fn insert(&mut self, module: Module) {
         let module_source = module.source().clone();
-        self.source_to_module.insert(module_source, module);
+        match self.source_to_handle.get(&module_source) {
+            // TODO: Avoid unwrap
+            Some(handle) => {
+                *self.modules.get_mut(*handle).unwrap() = module;
+            }
+            None => {
+                let handle = self.modules.insert(module).unwrap();
+                self.source_to_handle.insert(module_source, handle);
+            }
+        }
     }
 
+    // TODO: Consider removing this if only used for tests.
     pub fn remove(&mut self, module_source: &ModuleSource) {
-        self.source_to_module.remove(module_source);
+        let Some(handle) = self.source_to_handle.remove(module_source) else {
+            return;
+        };
+        self.modules.remove(handle);
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&ModuleSource, &Module)> {
-        self.source_to_module.iter()
+        self.modules
+            .iter()
+            .map(|(_handle, module)| (module.source(), module))
     }
 }
 
