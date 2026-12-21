@@ -6,7 +6,7 @@ use std::{
 
 use clap::Parser;
 use rustyline::{DefaultEditor, error::ReadlineError};
-use takolisp_vm::Vm;
+use takolisp_vm::{Vm, val::Val};
 
 const PROMPT: &str = "λ ";
 
@@ -58,6 +58,7 @@ fn run_repl() -> rustyline::Result<()> {
                 }
                 editor.add_history_entry(line.as_str())?;
                 match vm.eval_str(&line) {
+                    Ok(Val::Undefined) => println!(""),
                     Ok(val) => println!("{}", val.formatted(vm.heap())),
                     Err(err) => eprintln!("error: {}", err.formatted(&vm)),
                 }

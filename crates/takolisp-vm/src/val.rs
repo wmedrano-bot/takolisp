@@ -16,8 +16,8 @@ static EMPTY_SMOL_STR: SmolStr = SmolStr::new_static("");
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub enum Val {
     #[default]
-    Nil,
     Undefined,
+    Nil,
     Bool(bool),
     Int(i64),
     Float(f64),

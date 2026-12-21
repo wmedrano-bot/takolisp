@@ -262,11 +262,10 @@ impl Vm {
                     }
                 }
                 Instruction::Set(slot) => {
-                    let stack_top = self.stack.last_mut().ok_or_else(|| {
+                    let val = std::mem::take(self.stack.last_mut().ok_or_else(|| {
                         std::hint::cold_path();
                         VmErrorKind::StackUnderflow
-                    })?;
-                    let val = std::mem::replace(stack_top, Val::Nil);
+                    })?);
                     let module = self
                         .heap
                         .modules
@@ -349,11 +348,10 @@ impl Vm {
                     self.stack.push(val);
                 }
                 Instruction::SetUpvalue(upvalue_idx) => {
-                    let stack_top = self.stack.last_mut().ok_or_else(|| {
+                    let val = std::mem::take(self.stack.last_mut().ok_or_else(|| {
                         std::hint::cold_path();
                         VmErrorKind::StackUnderflow
-                    })?;
-                    let val = std::mem::replace(stack_top, Val::Nil);
+                    })?);
 
                     let Val::ClosureFunction(closure_handle) = call_frame.func_val else {
                         std::hint::cold_path();
@@ -711,7 +709,7 @@ mod tests {
         assert_eq!(vm.eval_str("(or #false 42 (1))"), Ok(Val::Int(42)));
         assert_eq!(
             vm.eval_str("(define x 0) (or #false (set! x 5) (1))"),
-            Ok(Val::Nil)
+            Ok(Val::Undefined)
         );
         assert_eq!(vm.eval_str("x"), Ok(Val::Int(5)));
         assert_eq!(
@@ -1367,7 +1365,7 @@ mod tests {
     #[test]
     fn define_sets_global_and_returns_nil() {
         let mut vm = Vm::new();
-        assert_eq!(vm.eval_str("(define x 42)"), Ok(Val::Nil));
+        assert_eq!(vm.eval_str("(define x 42)"), Ok(Val::Undefined));
         assert_eq!(vm.eval_str("x"), Ok(Val::Int(42)));
     }
 
@@ -1421,7 +1419,7 @@ mod tests {
     #[test]
     fn evaluating_source_defaults_to_user_module() {
         let mut vm = Vm::new();
-        assert_eq!(vm.eval_str("(define x 42)"), Ok(Val::Nil));
+        assert_eq!(vm.eval_str("(define x 42)"), Ok(Val::Undefined));
         let user_module = vm.module(&ModuleSource::internal(symbol!("user"))).unwrap();
         assert_eq!(user_module.get(symbol!("x")), Some(Val::Int(42)));
     }
@@ -1432,8 +1430,14 @@ mod tests {
         let mod_a = ModuleSource::internal(symbol!("mod_a"));
         let mod_b = ModuleSource::file("examples/mod_b.tl");
 
-        assert_eq!(vm.eval_str_in(mod_a.clone(), "(define x 10)"), Ok(Val::Nil));
-        assert_eq!(vm.eval_str_in(mod_b.clone(), "(define x 20)"), Ok(Val::Nil));
+        assert_eq!(
+            vm.eval_str_in(mod_a.clone(), "(define x 10)"),
+            Ok(Val::Undefined)
+        );
+        assert_eq!(
+            vm.eval_str_in(mod_b.clone(), "(define x 20)"),
+            Ok(Val::Undefined)
+        );
 
         assert_eq!(vm.eval_str_in(mod_a.clone(), "(+ x 1)"), Ok(Val::Int(11)));
         assert_eq!(vm.eval_str_in(mod_b.clone(), "(+ x 1)"), Ok(Val::Int(21)));
@@ -1573,7 +1577,7 @@ mod tests {
         let math_mod = ModuleSource::file("lib/math.tl");
         assert_eq!(
             vm.eval_str_in(math_mod.clone(), "(define inc (lambda (x) (+ x 1)))"),
-            Ok(Val::Nil)
+            Ok(Val::Undefined)
         );
         let math_id = vm.heap.modules.source_to_id(&math_mod).unwrap();
         vm.heap
@@ -1772,7 +1776,7 @@ mod tests {
     #[test]
     fn calling_function_with_undefined_symbol_returns_local_module_not_found() {
         let mut vm = Vm::new();
-        assert_eq!(vm.eval_str("(define (foo) x)"), Ok(Val::Nil));
+        assert_eq!(vm.eval_str("(define (foo) x)"), Ok(Val::Undefined));
         assert_vm_err!(
             vm.eval_str("(foo)"),
             VmErrorKind::SymbolNotFound {
@@ -1785,8 +1789,8 @@ mod tests {
     #[test]
     fn defining_symbol_after_function_resolves_on_later_call() {
         let mut vm = Vm::new();
-        assert_eq!(vm.eval_str("(define (foo) x)"), Ok(Val::Nil));
-        assert_eq!(vm.eval_str("(define x 12)"), Ok(Val::Nil));
+        assert_eq!(vm.eval_str("(define (foo) x)"), Ok(Val::Undefined));
+        assert_eq!(vm.eval_str("(define x 12)"), Ok(Val::Undefined));
         assert_eq!(vm.eval_str("(foo)"), Ok(Val::Int(12)));
     }
 
@@ -2195,7 +2199,7 @@ mod tests {
     fn set_updates_existing_module_binding_and_returns_nil() {
         let mut vm = Vm::new();
         vm.eval_str("(define x 1)").unwrap();
-        assert_eq!(vm.eval_str("(set! x 2)"), Ok(Val::Nil));
+        assert_eq!(vm.eval_str("(set! x 2)"), Ok(Val::Undefined));
         assert_eq!(vm.eval_str("x"), Ok(Val::Int(2)));
     }
 
