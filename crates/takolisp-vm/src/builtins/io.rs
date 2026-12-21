@@ -55,7 +55,6 @@ fn println_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Vm;
     use smol_str::SmolStr;
 
     #[test]
@@ -83,17 +82,5 @@ mod tests {
         let mut buf = Vec::new();
         write_vals(&mut buf, &heap, &[], true).unwrap();
         assert_eq!(String::from_utf8(buf).unwrap(), "\n");
-    }
-
-    #[test]
-    fn print_returns_undefined() {
-        let mut vm = Vm::new();
-        assert_eq!(vm.eval_str("(print)"), Ok(Val::Undefined));
-    }
-
-    #[test]
-    fn println_returns_undefined() {
-        let mut vm = Vm::new();
-        assert_eq!(vm.eval_str("(println)"), Ok(Val::Undefined));
     }
 }

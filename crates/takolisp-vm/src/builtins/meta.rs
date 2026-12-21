@@ -68,7 +68,8 @@ fn docstring_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
             let name = name_val.try_as_symbol()?;
             let module = heap
                 .modules
-                .get(&module_source)
+                .source_to_id(&module_source)
+                .and_then(|id| heap.modules.get(id))
                 .filter(|module| module.is_loaded())
                 .ok_or_else(|| VmErrorKind::ModuleNotFound(module_source.clone()))?;
             let val = module.get(name).ok_or(VmErrorKind::SymbolNotFound {
@@ -86,11 +87,11 @@ fn modules_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [] = exact_args::<0>(args)?;
     let mut internal_modules = Vec::new();
     let mut file_modules: Vec<&Path> = Vec::new();
-    for (source, module) in heap.modules.iter() {
+    for (_, module) in heap.modules.iter() {
         if !module.is_loaded() {
             continue;
         }
-        match source {
+        match module.source() {
             ModuleSource::Internal(sym) => internal_modules.push(*sym),
             // TODO: Refactor ModuleSource to avoid exposing raw normalized path strings.
             ModuleSource::File(path) => file_modules.push(path.as_path()),
@@ -115,7 +116,8 @@ fn bindings_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let module_source = val_to_module_source(module_val, &heap.strings)?;
     let module = heap
         .modules
-        .get(&module_source)
+        .source_to_id(&module_source)
+        .and_then(|id| heap.modules.get(id))
         .filter(|module| module.is_loaded())
         .ok_or(VmErrorKind::ModuleNotFound(module_source))?;
     let mut symbols: Vec<Symbol> = module.bindings().map(|(sym, _)| sym).collect();
@@ -273,15 +275,6 @@ mod tests {
     }
 
     #[test]
-    fn modules_with_extra_arguments_returns_too_many_arguments() {
-        let mut vm = Vm::new();
-        assert_vm_err!(
-            vm.eval_str("(import meta) (meta.modules 'global)"),
-            VmErrorKind::TooManyArguments
-        );
-    }
-
-    #[test]
     fn bindings_of_meta_returns_sorted_meta_exports() {
         let mut vm = Vm::new();
         let bindings = vm.eval_str("(import meta) (meta.bindings 'meta)").unwrap();
@@ -384,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn bindings_with_invalid_arg_or_arity_returns_error() {
+    fn bindings_with_invalid_arg_returns_type_error() {
         let mut vm = Vm::new();
         vm.eval_str("(import meta)").unwrap();
         assert_vm_err!(
@@ -394,26 +387,21 @@ mod tests {
                 actual: Val::Int(123),
             }
         );
-        assert_vm_err!(vm.eval_str("(meta.bindings)"), VmErrorKind::MissingArgument);
-        assert_vm_err!(
-            vm.eval_str("(meta.bindings 'user 'extra)"),
-            VmErrorKind::TooManyArguments
-        );
     }
 
     #[test]
-    fn docstring_by_module_of_native_function_returns_docstring() {
-        fn undocumented(_heap: &mut Heap, _args: &[Val]) -> Result<Val, VmErrorKind> {
-            Ok(Val::Nil)
-        }
-        static EMPTY_DOC_FN: NativeFunction = NativeFunction::new("undocumented", undocumented, "");
-
+    fn docstring_by_module_returns_binding_docstring_or_empty_string() {
         let mut vm = Vm::new();
-        vm.heap
-            .modules
-            .get_or_create(&ModuleSource::USER)
-            .insert(symbol!("empty"), Val::NativeFunction(&EMPTY_DOC_FN));
-        vm.eval_str("(import meta)").unwrap();
+        vm.eval_str(
+            "
+            (import meta)
+            (define (named x) x)
+            (define (make-adder x) (lambda (y) (+ x y)))
+            (define add1 (make-adder 1))
+            (define a-very-long-binding-name 99)
+            ",
+        )
+        .unwrap();
 
         let plus_doc = vm.eval_str("(meta.docstring 'global '+)").unwrap();
         assert_eq!(
@@ -427,62 +415,7 @@ mod tests {
             DOCSTRING_FN.docstring()
         );
 
-        let empty_doc = vm.eval_str("(meta.docstring 'user 'empty)").unwrap();
-        assert_eq!(empty_doc.try_as_smol_str(&vm.heap().strings).unwrap(), "");
-    }
-
-    #[test]
-    fn docstring_by_module_of_bytecode_and_closure_functions_returns_empty_string() {
-        let mut vm = Vm::new();
-        vm.eval_str(
-            "
-            (import meta)
-            (define anon (lambda (x) x))
-            (define (named x) x)
-            (define (make-adder x) (lambda (y) (+ x y)))
-            (define add1 (make-adder 1))
-            ",
-        )
-        .unwrap();
-
-        for name in ["anon", "named", "add1"] {
-            let doc = vm
-                .eval_str(&format!("(meta.docstring 'user '{name})"))
-                .unwrap();
-            assert_eq!(doc.try_as_smol_str(&vm.heap().strings).unwrap(), "");
-        }
-    }
-
-    #[test]
-    fn docstring_by_module_of_non_function_bindings_returns_empty_string() {
-        let mut vm = Vm::new();
-        vm.eval_str(
-            r#"
-            (import meta)
-            (define n (begin))
-            (define b #true)
-            (define i 42)
-            (define f 1.5)
-            (define s "hi")
-            (define sym 'hello)
-            (define p (cons 1 2))
-            (define v (vec 1 2))
-            (define a-very-long-binding-name 99)
-            "#,
-        )
-        .unwrap();
-
-        for name in [
-            "n",
-            "b",
-            "i",
-            "f",
-            "s",
-            "sym",
-            "p",
-            "v",
-            "a-very-long-binding-name",
-        ] {
+        for name in ["named", "add1", "a-very-long-binding-name"] {
             let doc = vm
                 .eval_str(&format!("(meta.docstring 'user '{name})"))
                 .unwrap();
@@ -631,27 +564,20 @@ mod tests {
     }
 
     #[test]
-    fn modules_excludes_unloaded_file_module() {
+    fn unloaded_file_modules_are_hidden_from_meta_introspection() {
+        let pid = std::process::id();
+        let path = std::env::temp_dir().join(format!("takolisp_meta_failed_{pid}.tl"));
+        std::fs::write(&path, "(define partial 1) (missing-fn)").unwrap();
+        let escaped = escape_path(&path);
+
         let mut vm = Vm::new();
         vm.eval_str_in(ModuleSource::file("lib/unloaded.tl"), "(define x 1)")
             .unwrap();
-        let mods = vm.eval_str("(import meta) (meta.modules)").unwrap();
-        assert_eq!(
-            mods.formatted(vm.heap()).to_string(),
-            "(fs global meta str user vec)"
-        );
-    }
-
-    #[test]
-    fn modules_excludes_failed_file_import() {
-        let pid = std::process::id();
-        let path = std::env::temp_dir().join(format!("takolisp_meta_failed_modules_{pid}.tl"));
-        std::fs::write(&path, "(define partial 1) (missing-fn)").unwrap();
-        let escaped = escape_path(&path);
-
-        let mut vm = Vm::new();
         let import_res = vm.eval_str(&format!(r#"(import "{escaped}" as bad)"#));
         let mods = vm.eval_str("(import meta) (meta.modules)").unwrap();
+        let unloaded_bindings = vm.eval_str(r#"(meta.bindings "lib/unloaded.tl")"#);
+        let failed_bindings = vm.eval_str(&format!(r#"(meta.bindings "{escaped}")"#));
+        let failed_docstring = vm.eval_str(&format!(r#"(meta.docstring "{escaped}" 'partial)"#));
 
         let _ = std::fs::remove_file(&path);
 
@@ -660,64 +586,34 @@ mod tests {
             mods.formatted(vm.heap()).to_string(),
             "(fs global meta str user vec)"
         );
-    }
-
-    #[test]
-    fn bindings_of_unloaded_file_module_returns_module_not_found() {
-        let pid = std::process::id();
-        let path = std::env::temp_dir().join(format!("takolisp_meta_failed_bindings_{pid}.tl"));
-        std::fs::write(&path, "(define partial 1) (missing-fn)").unwrap();
-        let escaped = escape_path(&path);
-
-        let mut vm = Vm::new();
-        let import_res = vm.eval_str(&format!(r#"(import "{escaped}" as bad)"#));
-        let bindings_res = vm.eval_str(&format!(r#"(import meta) (meta.bindings "{escaped}")"#));
-
-        let _ = std::fs::remove_file(&path);
-
-        assert_vm_err!(import_res, matches VmErrorKind::ModuleLoadError { .. });
         assert_vm_err!(
-            bindings_res,
+            unloaded_bindings,
+            VmErrorKind::ModuleNotFound(ModuleSource::file("lib/unloaded.tl"))
+        );
+        assert_vm_err!(
+            failed_bindings,
+            VmErrorKind::ModuleNotFound(ModuleSource::file(&path))
+        );
+        assert_vm_err!(
+            failed_docstring,
             VmErrorKind::ModuleNotFound(ModuleSource::file(&path))
         );
     }
 
     #[test]
-    fn docstring_by_module_of_unloaded_file_module_returns_module_not_found() {
+    fn loading_file_module_is_hidden_from_meta_introspection_until_loaded() {
         let pid = std::process::id();
-        let path = std::env::temp_dir().join(format!("takolisp_meta_failed_docstring_{pid}.tl"));
-        std::fs::write(&path, "(define partial 1) (missing-fn)").unwrap();
-        let escaped = escape_path(&path);
-
-        let mut vm = Vm::new();
-        let import_res = vm.eval_str(&format!(r#"(import "{escaped}" as bad)"#));
-        let docstring_res = vm.eval_str(&format!(
-            r#"(import meta) (meta.docstring "{escaped}" 'partial)"#
-        ));
-
-        let _ = std::fs::remove_file(&path);
-
-        assert_vm_err!(import_res, matches VmErrorKind::ModuleLoadError { .. });
-        assert_vm_err!(
-            docstring_res,
-            VmErrorKind::ModuleNotFound(ModuleSource::file(&path))
-        );
-    }
-
-    #[test]
-    fn modules_excludes_file_module_while_loading() {
-        let pid = std::process::id();
-        let path = std::env::temp_dir().join(format!("takolisp_meta_loading_modules_{pid}.tl"));
-        std::fs::write(&path, "(import meta) (define seen (meta.modules))").unwrap();
-        let escaped = escape_path(&path);
+        let ok_path = std::env::temp_dir().join(format!("takolisp_meta_loading_ok_{pid}.tl"));
+        std::fs::write(&ok_path, "(import meta) (define seen (meta.modules))").unwrap();
+        let escaped_ok = escape_path(&ok_path);
 
         let mut vm = Vm::new();
         let seen = vm
-            .eval_str(&format!(r#"(import "{escaped}" as m) m.seen"#))
+            .eval_str(&format!(r#"(import "{escaped_ok}" as m) m.seen"#))
             .unwrap();
         let after = vm.eval_str("(import meta) (meta.modules)").unwrap();
 
-        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&ok_path);
 
         assert_eq!(
             seen.formatted(vm.heap()).to_string(),
@@ -725,58 +621,36 @@ mod tests {
         );
         assert_eq!(
             after.formatted(vm.heap()).to_string(),
-            format!("(fs global meta str user vec {:?})", path.to_string_lossy())
+            format!(
+                "(fs global meta str user vec {:?})",
+                ok_path.to_string_lossy()
+            )
         );
-    }
 
-    #[test]
-    fn bindings_of_loading_file_module_returns_module_not_found() {
-        let pid = std::process::id();
-        let path = std::env::temp_dir().join(format!("takolisp_meta_loading_bindings_{pid}.tl"));
-        let escaped = escape_path(&path);
-        std::fs::write(
-            &path,
-            format!(r#"(import meta) (define x 1) (meta.bindings "{escaped}")"#),
-        )
-        .unwrap();
+        let probe_path = std::env::temp_dir().join(format!("takolisp_meta_loading_probe_{pid}.tl"));
+        let escaped_probe = escape_path(&probe_path);
+        for probe_expr in [
+            format!(r#"(meta.bindings "{escaped_probe}")"#),
+            format!(r#"(meta.docstring "{escaped_probe}" 'x)"#),
+        ] {
+            std::fs::write(
+                &probe_path,
+                format!("(import meta) (define x 1) {probe_expr}"),
+            )
+            .unwrap();
 
-        let mut vm = Vm::new();
-        let res = vm.eval_str(&format!(r#"(import "{escaped}" as m)"#));
+            let mut vm = Vm::new();
+            let res = vm.eval_str(&format!(r#"(import "{escaped_probe}" as m)"#));
+            let _ = std::fs::remove_file(&probe_path);
 
-        let _ = std::fs::remove_file(&path);
-
-        assert_vm_err!(
-            res,
-            VmErrorKind::ModuleLoadError {
-                path: path.clone(),
-                error: Box::new(VmErrorKind::ModuleNotFound(ModuleSource::file(&path))),
-            }
-        );
-    }
-
-    #[test]
-    fn docstring_by_module_of_loading_file_module_returns_module_not_found() {
-        let pid = std::process::id();
-        let path = std::env::temp_dir().join(format!("takolisp_meta_loading_docstring_{pid}.tl"));
-        let escaped = escape_path(&path);
-        std::fs::write(
-            &path,
-            format!(r#"(import meta) (define x 1) (meta.docstring "{escaped}" 'x)"#),
-        )
-        .unwrap();
-
-        let mut vm = Vm::new();
-        let res = vm.eval_str(&format!(r#"(import "{escaped}" as m)"#));
-
-        let _ = std::fs::remove_file(&path);
-
-        assert_vm_err!(
-            res,
-            VmErrorKind::ModuleLoadError {
-                path: path.clone(),
-                error: Box::new(VmErrorKind::ModuleNotFound(ModuleSource::file(&path))),
-            }
-        );
+            assert_vm_err!(
+                res,
+                VmErrorKind::ModuleLoadError {
+                    path: probe_path.clone(),
+                    error: Box::new(VmErrorKind::ModuleNotFound(ModuleSource::file(&probe_path))),
+                }
+            );
+        }
     }
 
     #[test]
@@ -784,17 +658,18 @@ mod tests {
         use crate::val::function::{BytecodeFunctionBuilder, ClosureFunction};
 
         let mut other_heap = Heap::default();
+        let global_module = other_heap.modules.global_module();
         // Advance the slot index so `bytecode_handle` does not collide with the
         // top-level BytecodeFunctions compiled by `eval_str` below.
         for _ in 0..8 {
             other_heap
                 .bytecode_functions
-                .insert(BytecodeFunctionBuilder::default().build())
+                .insert(BytecodeFunctionBuilder::new(global_module).build())
                 .unwrap();
         }
         let bytecode_handle = other_heap
             .bytecode_functions
-            .insert(BytecodeFunctionBuilder::default().build())
+            .insert(BytecodeFunctionBuilder::new(global_module).build())
             .unwrap();
         let closure_handle = other_heap
             .closure_functions
@@ -808,10 +683,12 @@ mod tests {
         vm.heap
             .modules
             .get_or_create(&ModuleSource::USER)
+            .1
             .insert(symbol!("bad-fn"), Val::BytecodeFunction(bytecode_handle));
         vm.heap
             .modules
             .get_or_create(&ModuleSource::USER)
+            .1
             .insert(symbol!("bad-cls"), Val::ClosureFunction(closure_handle));
         vm.eval_str("(import meta)").unwrap();
 
@@ -836,6 +713,7 @@ mod tests {
         vm.heap
             .modules
             .get_or_create(&ModuleSource::USER)
+            .1
             .insert(symbol!("bad-in"), dangling_closure);
         assert_vm_err!(
             vm.eval_str("(meta.docstring 'user 'bad-in)"),

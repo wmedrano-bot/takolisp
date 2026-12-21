@@ -208,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    fn read_with_invalid_arg_or_arity_returns_error() {
+    fn read_with_invalid_arg_returns_type_error() {
         let mut vm = Vm::new();
         vm.eval_str("(import fs)").unwrap();
         assert_vm_err!(
@@ -218,15 +218,10 @@ mod tests {
                 actual: Val::Int(123),
             }
         );
-        assert_vm_err!(vm.eval_str("(fs.read)"), VmErrorKind::MissingArgument);
-        assert_vm_err!(
-            vm.eval_str(r#"(fs.read "a" "b")"#),
-            VmErrorKind::TooManyArguments
-        );
     }
 
     #[test]
-    fn write_with_invalid_args_or_arity_returns_error() {
+    fn write_with_invalid_args_returns_type_error() {
         let pid = std::process::id();
         let path = std::env::temp_dir().join(format!("takolisp_fs_invalid_write_{pid}.md"));
         let escaped = escape_path(&path);
@@ -254,16 +249,6 @@ mod tests {
         assert!(
             !created,
             "fs.write should validate content before touching disk"
-        );
-
-        assert_vm_err!(vm.eval_str("(fs.write)"), VmErrorKind::MissingArgument);
-        assert_vm_err!(
-            vm.eval_str(r#"(fs.write "a")"#),
-            VmErrorKind::MissingArgument
-        );
-        assert_vm_err!(
-            vm.eval_str(r#"(fs.write "a" "b" "c")"#),
-            VmErrorKind::TooManyArguments
         );
     }
 
@@ -309,7 +294,7 @@ mod tests {
     }
 
     #[test]
-    fn mkdir_with_invalid_arg_or_arity_returns_error() {
+    fn mkdir_with_invalid_arg_returns_type_error() {
         let mut vm = Vm::new();
         vm.eval_str("(import fs)").unwrap();
         assert_vm_err!(
@@ -318,41 +303,6 @@ mod tests {
                 expected: "string",
                 actual: Val::Int(123),
             }
-        );
-        assert_vm_err!(vm.eval_str("(fs.mkdir)"), VmErrorKind::MissingArgument);
-        assert_vm_err!(
-            vm.eval_str(r#"(fs.mkdir "a" "b")"#),
-            VmErrorKind::TooManyArguments
-        );
-    }
-
-    #[test]
-    fn meta_introspection_exposes_fs_bindings_and_docstrings() {
-        let mut vm = Vm::new();
-        vm.eval_str("(import meta)").unwrap();
-
-        let bindings = vm.eval_str("(meta.bindings 'fs)").unwrap();
-        assert_eq!(
-            bindings.formatted(vm.heap()).to_string(),
-            "(mkdir read write)"
-        );
-
-        let mkdir_doc = vm.eval_str("(meta.docstring 'fs 'mkdir)").unwrap();
-        assert_eq!(
-            mkdir_doc.try_as_smol_str(&vm.heap().strings).unwrap(),
-            MKDIR_FN.docstring()
-        );
-
-        let read_doc = vm.eval_str("(meta.docstring 'fs 'read)").unwrap();
-        assert_eq!(
-            read_doc.try_as_smol_str(&vm.heap().strings).unwrap(),
-            READ_FN.docstring()
-        );
-
-        let write_doc = vm.eval_str("(meta.docstring 'fs 'write)").unwrap();
-        assert_eq!(
-            write_doc.try_as_smol_str(&vm.heap().strings).unwrap(),
-            WRITE_FN.docstring()
         );
     }
 }

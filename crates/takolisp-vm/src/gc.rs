@@ -263,7 +263,7 @@ mod tests {
     fn alloc_bytecode(vm: &mut Vm, instructions: Vec<Instruction>) -> Handle<BytecodeFunction> {
         let func = BytecodeFunctionBuilder {
             instructions,
-            ..Default::default()
+            ..BytecodeFunctionBuilder::new(vm.heap.modules.global_module())
         }
         .build();
         vm.heap.bytecode_functions.insert(func).unwrap()
@@ -327,10 +327,12 @@ mod tests {
         vm.heap
             .modules
             .get_or_create(&ModuleSource::USER)
+            .1
             .insert(symbol!("a"), Val::String(user_str));
         vm.heap
             .modules
             .get_or_create(&ModuleSource::internal(symbol!("extra")))
+            .1
             .insert(symbol!("b"), Val::String(extra_str));
 
         GarbageCollector::new(&mut vm).sweep();
@@ -641,7 +643,7 @@ mod tests {
         let bytecode_handle = alloc_bytecode(&mut vm, vec![]);
         *vm.heap.bytecode_functions.get_mut(bytecode_handle).unwrap() = BytecodeFunctionBuilder {
             instructions: vec![Instruction::MakeClosure(bytecode_handle)],
-            ..Default::default()
+            ..BytecodeFunctionBuilder::new(vm.heap.modules.global_module())
         }
         .build();
 
@@ -691,7 +693,7 @@ mod tests {
         let bytecode_handle = alloc_bytecode(&mut vm, vec![]);
         *vm.heap.bytecode_functions.get_mut(bytecode_handle).unwrap() = BytecodeFunctionBuilder {
             instructions: vec![Instruction::MakeClosure(bytecode_handle)],
-            ..Default::default()
+            ..BytecodeFunctionBuilder::new(vm.heap.modules.global_module())
         }
         .build();
 

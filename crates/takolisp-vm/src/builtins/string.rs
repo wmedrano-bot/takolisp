@@ -301,19 +301,14 @@ mod tests {
     }
 
     #[test]
-    fn string_slice_with_too_few_args_returns_missing_argument_error() {
+    fn string_slice_with_wrong_arity_returns_argument_error() {
         let mut vm = Vm::new();
         vm.eval_str("(import str)").unwrap();
+        assert_vm_err!(vm.eval_str("(str.slice)"), VmErrorKind::MissingArgument);
         assert_vm_err!(
             vm.eval_str(r#"(str.slice "hello")"#),
             VmErrorKind::MissingArgument
         );
-    }
-
-    #[test]
-    fn string_slice_with_too_many_args_returns_too_many_arguments_error() {
-        let mut vm = Vm::new();
-        vm.eval_str("(import str)").unwrap();
         assert_vm_err!(
             vm.eval_str(r#"(str.slice "hello" 0 1 2)"#),
             VmErrorKind::TooManyArguments
@@ -452,20 +447,6 @@ mod tests {
     }
 
     #[test]
-    fn string_join_with_wrong_arity_returns_argument_error() {
-        let mut vm = Vm::new();
-        vm.eval_str("(import str)").unwrap();
-        assert_vm_err!(
-            vm.eval_str(r#"(str.join '())"#),
-            VmErrorKind::MissingArgument
-        );
-        assert_vm_err!(
-            vm.eval_str(r#"(str.join '() "," "extra")"#),
-            VmErrorKind::TooManyArguments
-        );
-    }
-
-    #[test]
     fn string_replace_substitutes_all_occurrences() {
         let mut vm = Vm::new();
         vm.eval_str("(import str)").unwrap();
@@ -492,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn string_replace_with_invalid_args_or_arity_returns_error() {
+    fn string_replace_with_invalid_args_returns_type_error() {
         let mut vm = Vm::new();
         vm.eval_str("(import str)").unwrap();
         assert_vm_err!(
@@ -516,43 +497,6 @@ mod tests {
                 actual: Val::Int(3),
             }
         );
-        assert_vm_err!(
-            vm.eval_str(r#"(str.replace "a" "b")"#),
-            VmErrorKind::MissingArgument
-        );
-        assert_vm_err!(
-            vm.eval_str(r#"(str.replace "a" "b" "c" "d")"#),
-            VmErrorKind::TooManyArguments
-        );
-    }
-
-    #[test]
-    fn meta_introspection_exposes_str_bindings_and_docstrings() {
-        let mut vm = Vm::new();
-        vm.eval_str("(import meta)").unwrap();
-
-        let bindings = vm.eval_str("(meta.bindings 'str)").unwrap();
-        assert_eq!(
-            bindings.formatted(vm.heap()).to_string(),
-            "(contains? join replace slice split trim)"
-        );
-
-        for (name, func) in [
-            ("contains?", &CONTAINS_FN),
-            ("join", &JOIN_FN),
-            ("replace", &REPLACE_FN),
-            ("slice", &SLICE_FN),
-            ("split", &SPLIT_FN),
-            ("trim", &TRIM_FN),
-        ] {
-            let doc = vm
-                .eval_str(&format!("(meta.docstring 'str '{name})"))
-                .unwrap();
-            assert_eq!(
-                doc.try_as_smol_str(&vm.heap().strings).unwrap(),
-                func.docstring()
-            );
-        }
     }
 
     #[test]

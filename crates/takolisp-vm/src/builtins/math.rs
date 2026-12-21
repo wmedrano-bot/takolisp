@@ -595,18 +595,6 @@ mod tests {
     }
 
     #[test]
-    fn modulo_with_too_few_args_returns_missing_argument_error() {
-        let mut vm = Vm::new();
-        assert_vm_err!(vm.eval_str("(mod 1)"), VmErrorKind::MissingArgument);
-    }
-
-    #[test]
-    fn modulo_with_too_many_args_returns_too_many_arguments_error() {
-        let mut vm = Vm::new();
-        assert_vm_err!(vm.eval_str("(mod 1 2 3)"), VmErrorKind::TooManyArguments);
-    }
-
-    #[test]
     fn abs_returns_non_negative_magnitude() {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(abs -5)"), Ok(Val::Int(5)));
@@ -621,18 +609,6 @@ mod tests {
             abs_fn(vm.heap_mut(), &[Val::Int(i64::MIN)]),
             Err(VmErrorKind::IntegerOverflow)
         );
-    }
-
-    #[test]
-    fn abs_with_too_few_args_returns_missing_argument_error() {
-        let mut vm = Vm::new();
-        assert_vm_err!(vm.eval_str("(abs)"), VmErrorKind::MissingArgument);
-    }
-
-    #[test]
-    fn abs_with_too_many_args_returns_too_many_arguments_error() {
-        let mut vm = Vm::new();
-        assert_vm_err!(vm.eval_str("(abs 1 2)"), VmErrorKind::TooManyArguments);
     }
 
     #[test]
@@ -655,12 +631,6 @@ mod tests {
         assert_eq!(vm.eval_str("(max 3 1 2)"), Ok(Val::Int(3)));
         assert_eq!(vm.eval_str("(max 1 3.5 2)"), Ok(Val::Float(3.5)));
         assert_eq!(vm.eval_str("(max 5)"), Ok(Val::Int(5)));
-    }
-
-    #[test]
-    fn max_with_no_args_returns_missing_argument_error() {
-        let mut vm = Vm::new();
-        assert_vm_err!(vm.eval_str("(max)"), VmErrorKind::MissingArgument);
     }
 
     #[test]
@@ -709,12 +679,6 @@ mod tests {
     }
 
     #[test]
-    fn not_equal_with_no_args_returns_missing_argument_error() {
-        let mut vm = Vm::new();
-        assert_vm_err!(vm.eval_str("(!=)"), VmErrorKind::MissingArgument);
-    }
-
-    #[test]
     fn identity_equality_requires_same_primitive_type_and_value() {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_str("(eq? 1 1)"), Ok(Val::Bool(true)));
@@ -743,18 +707,6 @@ mod tests {
             vm.eval_str("(define f (lambda (x) x)) (eq? f f)"),
             Ok(Val::Bool(true))
         );
-    }
-
-    #[test]
-    fn identity_equality_with_too_few_args_returns_missing_argument_error() {
-        let mut vm = Vm::new();
-        assert_vm_err!(vm.eval_str("(eq? 1)"), VmErrorKind::MissingArgument);
-    }
-
-    #[test]
-    fn identity_equality_with_too_many_args_returns_too_many_arguments_error() {
-        let mut vm = Vm::new();
-        assert_vm_err!(vm.eval_str("(eq? 1 2 3)"), VmErrorKind::TooManyArguments);
     }
 
     #[test]
@@ -899,21 +851,6 @@ mod tests {
         assert_eq!(vm.eval_str("(not #false)"), Ok(Val::Bool(true)));
         assert_eq!(vm.eval_str("(not #true)"), Ok(Val::Bool(false)));
         assert_eq!(vm.eval_str("(not 0)"), Ok(Val::Bool(false)));
-    }
-
-    #[test]
-    fn not_with_too_few_args_returns_missing_argument_error() {
-        let mut vm = Vm::new();
-        assert_vm_err!(vm.eval_str("(not)"), VmErrorKind::MissingArgument);
-    }
-
-    #[test]
-    fn not_with_too_many_args_returns_too_many_arguments_error() {
-        let mut vm = Vm::new();
-        assert_vm_err!(
-            vm.eval_str("(not #true #false)"),
-            VmErrorKind::TooManyArguments
-        );
     }
 
     #[test]

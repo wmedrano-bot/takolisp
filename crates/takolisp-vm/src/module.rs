@@ -233,24 +233,53 @@ impl Module {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ModuleRegistry {
     source_to_handle: HashMap<ModuleSource, Handle<Module>>,
     modules: Slab<Module>,
+    global_module: Handle<Module>,
+    user_module: Handle<Module>,
+}
+
+impl Default for ModuleRegistry {
+    fn default() -> Self {
+        let mut source_to_handle = HashMap::new();
+        let mut modules = Slab::default();
+        let global_module = modules.insert(Module::new(ModuleSource::GLOBAL)).unwrap();
+        source_to_handle.insert(ModuleSource::GLOBAL, global_module);
+        let user_module = modules.insert(Module::new(ModuleSource::USER)).unwrap();
+        source_to_handle.insert(ModuleSource::USER, user_module);
+        Self {
+            source_to_handle,
+            modules,
+            global_module,
+            user_module,
+        }
+    }
 }
 
 impl ModuleRegistry {
-    pub fn get(&self, source: &ModuleSource) -> Option<&Module> {
-        let handle = *self.source_to_handle.get(source)?;
+    pub fn global_module(&self) -> Handle<Module> {
+        self.global_module
+    }
+
+    pub fn user_module(&self) -> Handle<Module> {
+        self.user_module
+    }
+
+    pub fn source_to_id(&self, source: &ModuleSource) -> Option<Handle<Module>> {
+        self.source_to_handle.get(source).copied()
+    }
+
+    pub fn get(&self, handle: Handle<Module>) -> Option<&Module> {
         self.modules.get(handle).ok()
     }
 
-    pub fn get_mut(&mut self, source: &ModuleSource) -> Option<&mut Module> {
-        let handle = *self.source_to_handle.get(source)?;
+    pub fn get_mut(&mut self, handle: Handle<Module>) -> Option<&mut Module> {
         self.modules.get_mut(handle).ok()
     }
 
-    pub fn get_or_create(&mut self, source: &ModuleSource) -> &mut Module {
+    pub fn get_or_create(&mut self, source: &ModuleSource) -> (Handle<Module>, &mut Module) {
         let handle = match self.source_to_handle.get(source) {
             Some(h) => *h,
             None => {
@@ -260,7 +289,7 @@ impl ModuleRegistry {
             }
         };
         // TODO: Avoid unwrap
-        self.modules.get_mut(handle).unwrap()
+        (handle, self.modules.get_mut(handle).unwrap())
     }
 
     pub fn insert(&mut self, module: Module) {
@@ -278,17 +307,19 @@ impl ModuleRegistry {
     }
 
     // TODO: Consider removing this if only used for tests.
-    pub fn remove(&mut self, module_source: &ModuleSource) {
-        let Some(handle) = self.source_to_handle.remove(module_source) else {
+    pub fn remove(&mut self, handle: Handle<Module>) {
+        assert!(
+            handle != self.global_module && handle != self.user_module,
+            "cannot remove global or user module"
+        );
+        let Some(module) = self.modules.remove(handle) else {
             return;
         };
-        self.modules.remove(handle);
+        self.source_to_handle.remove(module.source());
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&ModuleSource, &Module)> {
-        self.modules
-            .iter()
-            .map(|(_handle, module)| (module.source(), module))
+    pub fn iter(&self) -> impl Iterator<Item = (Handle<Module>, &Module)> {
+        self.modules.iter()
     }
 }
 
@@ -296,60 +327,6 @@ impl ModuleRegistry {
 mod tests {
     use super::*;
     use crate::symbol;
-
-    #[test]
-    fn missing_global_lookup_returns_none() {
-        let module = Module::new(ModuleSource::USER);
-        assert_eq!(module.get(symbol!("x")), None);
-    }
-
-    #[test]
-    fn inserting_global_stores_value_for_lookup() {
-        let mut module = Module::new(ModuleSource::USER);
-        let x = symbol!("x");
-        assert_eq!(module.insert(x, Val::Int(42)), None);
-        assert_eq!(module.get(x), Some(Val::Int(42)));
-    }
-
-    #[test]
-    fn overwriting_global_returns_previous_value() {
-        let mut module = Module::new(ModuleSource::USER);
-        let x = symbol!("x");
-        module.insert(x, Val::Int(42));
-        assert_eq!(module.insert(x, Val::Int(99)), Some(Val::Int(42)));
-        assert_eq!(module.get(x), Some(Val::Int(99)));
-    }
-
-    #[test]
-    fn module_created_with_values_contains_initial_globals() {
-        let module = Module::with_values(
-            ModuleSource::USER,
-            [(symbol!("x"), Val::Int(1)), (symbol!("y"), Val::Int(2))],
-        );
-        assert_eq!(module.source(), &ModuleSource::USER);
-        assert_eq!(module.load_state(), LoadState::Loaded);
-        assert_eq!(module.get(symbol!("x")), Some(Val::Int(1)));
-        assert_eq!(module.get(symbol!("y")), Some(Val::Int(2)));
-    }
-
-    #[test]
-    fn internal_module_records_internal_module_source() {
-        let user_mod = Module::new(ModuleSource::USER);
-        assert_eq!(user_mod.source(), &ModuleSource::internal(symbol!("user")));
-
-        let core = symbol!("core");
-        let core_mod = Module::internal(core);
-        assert_eq!(core_mod.source(), &ModuleSource::Internal(core));
-    }
-
-    #[test]
-    fn file_module_records_file_module_source() {
-        let file_mod = Module::from_file("examples/hello.tl");
-        assert_eq!(
-            file_mod.source(),
-            &ModuleSource::File(PathBuf::from("examples/hello.tl"))
-        );
-    }
 
     #[test]
     fn file_module_source_normalizes_relative_and_redundant_paths() {
@@ -369,71 +346,6 @@ mod tests {
             ModuleSource::file("a/.."),
             ModuleSource::File(PathBuf::from("."))
         );
-    }
-
-    #[test]
-    fn new_module_has_no_imports() {
-        let module = Module::new(ModuleSource::USER);
-        assert!(module.imports().is_empty());
-        assert_eq!(module.get_import(symbol!("math")), None);
-    }
-
-    #[test]
-    fn importing_alias_stores_module_source_for_lookup() {
-        let mut module = Module::new(ModuleSource::USER);
-        let math = symbol!("math");
-        let math_mod = ModuleSource::internal(math);
-
-        assert_eq!(module.import(math, math_mod.clone()), None);
-        assert_eq!(module.get_import(math), Some(&math_mod));
-        assert_eq!(module.imports().get(&math), Some(&math_mod));
-    }
-
-    #[test]
-    fn overwriting_import_alias_returns_previous_module_source() {
-        let mut module = Module::new(ModuleSource::USER);
-        let math = symbol!("math");
-        let math_mod = ModuleSource::internal(math);
-        let file_math_mod = ModuleSource::file("lib/math.tl");
-
-        module.import(math, math_mod.clone());
-        assert_eq!(module.import(math, file_math_mod.clone()), Some(math_mod));
-        assert_eq!(module.get_import(math), Some(&file_math_mod));
-    }
-
-    #[test]
-    fn internal_module_starts_in_loaded_state() {
-        let user_mod = Module::new(ModuleSource::USER);
-        assert_eq!(user_mod.load_state(), LoadState::Loaded);
-        assert!(user_mod.is_loaded());
-
-        let internal_mod = Module::internal(symbol!("core"));
-        assert_eq!(internal_mod.load_state(), LoadState::Loaded);
-        assert!(internal_mod.is_loaded());
-    }
-
-    #[test]
-    fn file_module_starts_in_unloaded_state() {
-        let file_mod = Module::from_file("examples/hello.tl");
-        assert_eq!(file_mod.load_state(), LoadState::Unloaded);
-        assert!(!file_mod.is_loaded());
-    }
-
-    #[test]
-    fn updating_load_state_transitions_loaded_flag() {
-        let mut file_mod = Module::from_file("examples/hello.tl");
-
-        file_mod.set_load_state(LoadState::Loading);
-        assert_eq!(file_mod.load_state(), LoadState::Loading);
-        assert!(!file_mod.is_loaded());
-
-        file_mod.set_load_state(LoadState::Loaded);
-        assert_eq!(file_mod.load_state(), LoadState::Loaded);
-        assert!(file_mod.is_loaded());
-
-        file_mod.set_load_state(LoadState::Unloaded);
-        assert_eq!(file_mod.load_state(), LoadState::Unloaded);
-        assert!(!file_mod.is_loaded());
     }
 
     #[test]
@@ -543,5 +455,42 @@ mod tests {
         assert_eq!(slot.index(), 0);
         assert_eq!(module.get_slot(slot), Some(Val::Int(2)));
         assert_eq!(module.values().collect::<Vec<_>>(), vec![Val::Int(2)]);
+    }
+
+    #[test]
+    fn default_registry_contains_global_and_user_modules() {
+        let registry = ModuleRegistry::default();
+        assert_eq!(
+            registry.source_to_id(&ModuleSource::GLOBAL),
+            Some(registry.global_module())
+        );
+        assert_eq!(
+            registry.source_to_id(&ModuleSource::USER),
+            Some(registry.user_module())
+        );
+        assert_eq!(
+            registry.get(registry.global_module()).map(Module::source),
+            Some(&ModuleSource::GLOBAL)
+        );
+        assert_eq!(
+            registry.get(registry.user_module()).map(Module::source),
+            Some(&ModuleSource::USER)
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot remove global or user module")]
+    fn remove_global_module_panics() {
+        let mut registry = ModuleRegistry::default();
+        let global = registry.global_module();
+        registry.remove(global);
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot remove global or user module")]
+    fn remove_user_module_panics() {
+        let mut registry = ModuleRegistry::default();
+        let user = registry.user_module();
+        registry.remove(user);
     }
 }

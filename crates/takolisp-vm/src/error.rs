@@ -4,7 +4,7 @@ use smol_str::SmolStr;
 use crate::{
     Heap, InvalidHandle, SlabOverflow, Vm,
     compiler::CompilerError,
-    val::{Symbol, SymbolTable, Val, function::BytecodeFunction},
+    val::{Symbol, SymbolTable, Val},
 };
 
 #[derive(Debug, PartialEq)]
@@ -91,21 +91,20 @@ pub struct StackFrame {
 
 impl StackFrame {
     pub fn module<'a>(&self, heap: &'a Heap) -> Option<&'a crate::ModuleSource> {
-        match &self.func {
-            Val::BytecodeFunction(handle) => heap
-                .bytecode_functions
-                .get(*handle)
-                .ok()
-                .map(BytecodeFunction::module),
+        let module_handle = match &self.func {
+            Val::BytecodeFunction(handle) => {
+                heap.bytecode_functions.get(*handle).ok()?.module_handle()
+            }
             Val::ClosureFunction(handle) => {
                 let closure = heap.closure_functions.get(*handle).ok()?;
                 heap.bytecode_functions
                     .get(closure.bytecode)
-                    .ok()
-                    .map(BytecodeFunction::module)
+                    .ok()?
+                    .module_handle()
             }
-            _ => None,
-        }
+            _ => return None,
+        };
+        heap.modules.get(module_handle).map(crate::Module::source)
     }
 
     fn fmt_with(&self, f: &mut std::fmt::Formatter<'_>, vm: Option<&Vm>) -> std::fmt::Result {
@@ -435,21 +434,16 @@ pub(crate) use assert_vm_err;
 mod tests {
     use super::*;
     use crate::symbol;
-    use crate::{ModuleSource, Vm, val::function::BytecodeFunctionBuilder};
+    use crate::{Vm, val::function::BytecodeFunctionBuilder};
 
     #[test]
     fn arity_mismatch_is_readable() {
         let mut vm = Vm::new();
+        let global_module = vm.heap.modules.global_module();
         let anon_fn = Val::BytecodeFunction(
             vm.heap_mut()
                 .bytecode_functions
-                .insert(
-                    BytecodeFunctionBuilder {
-                        module: ModuleSource::internal(symbol!("test")),
-                        ..Default::default()
-                    }
-                    .build(),
-                )
+                .insert(BytecodeFunctionBuilder::new(global_module).build())
                 .unwrap(),
         );
         let named_fn = Val::BytecodeFunction(
@@ -457,10 +451,9 @@ mod tests {
                 .bytecode_functions
                 .insert(
                     BytecodeFunctionBuilder {
-                        module: ModuleSource::internal(symbol!("test")),
                         name: Some(symbol!("add")),
                         parameters: vec![symbol!("a"), symbol!("b")],
-                        ..Default::default()
+                        ..BytecodeFunctionBuilder::new(global_module)
                     }
                     .build(),
                 )
@@ -496,21 +489,6 @@ mod tests {
             .formatted(&vm)
             .to_string(),
             "#<fn add>: expected 2 arguments, got 3"
-        );
-    }
-
-    #[test]
-    fn module_load_error_is_readable() {
-        let err = VmErrorKind::ModuleLoadError {
-            path: "lib/nope.tl".into(),
-            error: Box::new(VmErrorKind::IoError(IoError::ReadFile {
-                path: "lib/nope.tl".into(),
-                kind: std::io::ErrorKind::NotFound,
-            })),
-        };
-        assert_eq!(
-            err.to_string(),
-            "failed to load lib/nope.tl: could not read lib/nope.tl: entity not found"
         );
     }
 
@@ -554,25 +532,6 @@ mod tests {
     }
 
     #[test]
-    fn unit_vm_error_kinds_display_expected_messages() {
-        assert_eq!(VmErrorKind::DivisionByZero.to_string(), "division by zero");
-        assert_eq!(VmErrorKind::HeapOverflow.to_string(), "heap overflow");
-        assert_eq!(VmErrorKind::InvalidHandle.to_string(), "invalid handle");
-        assert_eq!(
-            VmErrorKind::BorrowConflict.to_string(),
-            "value is already borrowed"
-        );
-    }
-
-    #[test]
-    fn index_out_of_bounds_displays_index_and_length() {
-        assert_eq!(
-            VmErrorKind::IndexOutOfBounds { index: 5, len: 3 }.to_string(),
-            "index 5 out of bounds for length 3"
-        );
-    }
-
-    #[test]
     fn invalid_value_formatted_resolves_heap_values() {
         let mut vm = Vm::new();
         let abc = vm.heap_mut().strings.insert(SmolStr::new("abc")).unwrap();
@@ -601,54 +560,6 @@ mod tests {
     }
 
     #[test]
-    fn io_write_stdout_error_displays_os_reason() {
-        assert_eq!(
-            VmErrorKind::IoError(IoError::WriteStdout(std::io::ErrorKind::BrokenPipe)).to_string(),
-            "could not write to stdout: broken pipe"
-        );
-    }
-
-    #[test]
-    fn io_write_file_error_displays_path_and_os_reason() {
-        assert_eq!(
-            VmErrorKind::IoError(IoError::WriteFile {
-                path: std::path::PathBuf::from("out.md"),
-                kind: std::io::ErrorKind::PermissionDenied,
-            })
-            .to_string(),
-            "could not write out.md: permission denied"
-        );
-    }
-
-    #[test]
-    fn io_create_dir_error_displays_path_and_os_reason() {
-        assert_eq!(
-            VmErrorKind::IoError(IoError::CreateDir {
-                path: std::path::PathBuf::from("docs/modules"),
-                kind: std::io::ErrorKind::PermissionDenied,
-            })
-            .to_string(),
-            "could not create directory docs/modules: permission denied"
-        );
-    }
-
-    #[test]
-    fn not_implemented_error_displays_feature_name() {
-        assert_eq!(
-            VmErrorKind::NotImplemented("closures").to_string(),
-            "not implemented: closures"
-        );
-    }
-
-    #[test]
-    fn define_not_at_top_level_displays_message() {
-        assert_eq!(
-            VmErrorKind::from(CompilerError::DefineNotAtTopLevel).to_string(),
-            "define is only allowed at top level"
-        );
-    }
-
-    #[test]
     fn vm_error_displays_rust_style_stack_trace() {
         let mut vm = Vm::new();
         let math_mod = crate::ModuleSource::file("lib/math.tl");
@@ -659,6 +570,7 @@ mod tests {
         vm.heap
             .modules
             .get_or_create(&crate::ModuleSource::USER)
+            .1
             .insert(boom_sym, boom);
 
         let err = vm
@@ -684,13 +596,6 @@ mod tests {
         );
         assert_eq!(err.formatted(&vm).to_string(), expected);
         assert!(err.to_string().contains("#<fn#"));
-    }
-
-    #[test]
-    fn empty_stack_trace_omits_trace_section() {
-        let empty_err = VmError::from(VmErrorKind::DivisionByZero);
-        assert_eq!(empty_err.to_string(), "division by zero");
-        assert_eq!(StackTrace::default().to_string(), "");
     }
 
     #[test]

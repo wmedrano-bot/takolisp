@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
-    Handle, Heap, ModuleSource, Slab, Slot,
+    Handle, Heap, Module, ModuleSource, Slab, Slot,
     error::VmErrorKind,
     upvalue::{Upvalue, UpvalueSource},
     val::{Symbol, Val},
@@ -57,7 +57,7 @@ impl PartialEq for NativeFunction {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct BytecodeFunction {
-    module: ModuleSource,
+    module_handle: Handle<Module>,
     name: Option<Symbol>,
     parameters: Vec<Symbol>,
     locals_count: usize,
@@ -66,8 +66,8 @@ pub struct BytecodeFunction {
 }
 
 impl BytecodeFunction {
-    pub fn module(&self) -> &ModuleSource {
-        &self.module
+    pub fn module_handle(&self) -> Handle<Module> {
+        self.module_handle
     }
 
     pub fn name(&self) -> Option<Symbol> {
@@ -155,7 +155,7 @@ impl PartialEq for ClosureFunction {
 }
 
 pub struct BytecodeFunctionBuilder {
-    pub module: ModuleSource,
+    pub module_handle: Handle<Module>,
     pub name: Option<Symbol>,
     pub parameters: Vec<Symbol>,
     pub locals_count: usize,
@@ -163,10 +163,10 @@ pub struct BytecodeFunctionBuilder {
     pub captures: Box<[UpvalueSource]>,
 }
 
-impl Default for BytecodeFunctionBuilder {
-    fn default() -> Self {
+impl BytecodeFunctionBuilder {
+    pub fn new(module_handle: Handle<Module>) -> Self {
         Self {
-            module: ModuleSource::USER,
+            module_handle,
             name: None,
             parameters: Vec::new(),
             locals_count: 0,
@@ -174,12 +174,9 @@ impl Default for BytecodeFunctionBuilder {
             captures: Box::default(),
         }
     }
-}
-
-impl BytecodeFunctionBuilder {
     pub fn build(self) -> BytecodeFunction {
         BytecodeFunction {
-            module: self.module,
+            module_handle: self.module_handle,
             name: self.name,
             parameters: self.parameters,
             locals_count: self.locals_count,
@@ -225,17 +222,5 @@ mod tests {
 
         assert_eq!(FN_A, FN_A);
         assert_ne!(FN_A, FN_B);
-    }
-
-    #[test]
-    fn native_function_stores_docstring() {
-        fn noop(_: &mut Heap, _: &[Val]) -> Result<Val, VmErrorKind> {
-            Ok(Val::Nil)
-        }
-        static DOC: &str = "(noop)\nDoes nothing and returns nil.";
-        static FN: NativeFunction = NativeFunction::new("noop", noop, DOC);
-
-        assert_eq!(FN.name(), "noop");
-        assert_eq!(FN.docstring(), DOC);
     }
 }

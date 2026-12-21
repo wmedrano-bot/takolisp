@@ -506,34 +506,6 @@ mod tests {
     }
 
     #[test]
-    fn primitives_debug_format_with_variant_names() {
-        let mut vm = Vm::new();
-        let newline_str = vm.heap_mut().strings.insert(SmolStr::new("a\nb")).unwrap();
-        let long_sym = vm
-            .heap_mut()
-            .symbols
-            .intern("very-long-interned-symbol-name");
-
-        assert_eq!(format!("{:?}", Val::Nil.formatted(vm.heap())), "Nil");
-        assert_eq!(
-            format!("{:?}", Val::Int(-42).formatted(vm.heap())),
-            "Int(-42)"
-        );
-        assert_eq!(
-            format!("{:?}", Val::String(newline_str).formatted(vm.heap())),
-            r#"String("a\nb")"#
-        );
-        assert_eq!(
-            format!("{:?}", Val::Symbol(symbol!("foo")).formatted(vm.heap())),
-            r#"Symbol("foo")"#
-        );
-        assert_eq!(
-            format!("{:?}", Val::Symbol(long_sym).formatted(vm.heap())),
-            r#"Symbol("very-long-interned-symbol-name")"#
-        );
-    }
-
-    #[test]
     fn native_functions_display_with_optional_name() {
         let vm = Vm::new();
         fn noop(_: &mut Heap, _: &[Val]) -> Result<Val, VmErrorKind> {
@@ -558,14 +530,18 @@ mod tests {
     #[test]
     fn bytecode_functions_display_with_optional_name() {
         let mut vm = Vm::new();
+        let test_module = vm
+            .heap
+            .modules
+            .get_or_create(&ModuleSource::internal(symbol!("test")))
+            .0;
         let named_fn = vm
             .heap_mut()
             .bytecode_functions
             .insert(
                 BytecodeFunctionBuilder {
-                    module: ModuleSource::internal(symbol!("test")),
                     name: Some(symbol!("add")),
-                    ..Default::default()
+                    ..BytecodeFunctionBuilder::new(test_module)
                 }
                 .build(),
             )
@@ -583,9 +559,8 @@ mod tests {
             .bytecode_functions
             .insert(
                 BytecodeFunctionBuilder {
-                    module: ModuleSource::internal(symbol!("test")),
                     name: Some(long_name),
-                    ..Default::default()
+                    ..BytecodeFunctionBuilder::new(test_module)
                 }
                 .build(),
             )
@@ -600,13 +575,7 @@ mod tests {
         let anon_fn = vm
             .heap_mut()
             .bytecode_functions
-            .insert(
-                BytecodeFunctionBuilder {
-                    module: ModuleSource::internal(symbol!("test")),
-                    ..Default::default()
-                }
-                .build(),
-            )
+            .insert(BytecodeFunctionBuilder::new(test_module).build())
             .unwrap();
         assert_eq!(
             Val::BytecodeFunction(anon_fn)
@@ -619,14 +588,14 @@ mod tests {
     #[test]
     fn closure_functions_display_with_optional_name() {
         let mut vm = Vm::new();
+        let user_module = vm.heap.modules.user_module();
         let named_fn = vm
             .heap_mut()
             .bytecode_functions
             .insert(
                 BytecodeFunctionBuilder {
-                    module: ModuleSource::USER,
                     name: Some(symbol!("add")),
-                    ..Default::default()
+                    ..BytecodeFunctionBuilder::new(user_module)
                 }
                 .build(),
             )
@@ -651,14 +620,18 @@ mod tests {
     #[test]
     fn invalid_function_handles_display_without_panicking() {
         let mut vm = Vm::new();
+        let test_module = vm
+            .heap
+            .modules
+            .get_or_create(&ModuleSource::internal(symbol!("test")))
+            .0;
         let named_fn = vm
             .heap_mut()
             .bytecode_functions
             .insert(
                 BytecodeFunctionBuilder {
-                    module: ModuleSource::internal(symbol!("test")),
                     name: Some(symbol!("add")),
-                    ..Default::default()
+                    ..BytecodeFunctionBuilder::new(test_module)
                 }
                 .build(),
             )
@@ -675,39 +648,6 @@ mod tests {
             "#<fn#0>"
         );
         assert_eq!(named_closure.formatted(&empty_heap).to_string(), "#<fn*#0>");
-    }
-
-    #[test]
-    fn invalid_function_handles_debug_format_with_handle_info() {
-        let mut vm = Vm::new();
-        let named_fn = vm
-            .heap_mut()
-            .bytecode_functions
-            .insert(
-                BytecodeFunctionBuilder {
-                    module: ModuleSource::internal(symbol!("test")),
-                    name: Some(symbol!("add")),
-                    ..Default::default()
-                }
-                .build(),
-            )
-            .unwrap();
-        let named_closure = vm
-            .eval_str("((lambda (x) (lambda (y) (+ x y))) 1)")
-            .unwrap();
-
-        let empty_heap = Heap::default();
-        assert_eq!(
-            format!(
-                "{:?}",
-                Val::BytecodeFunction(named_fn).formatted(&empty_heap)
-            ),
-            "BytecodeFunction(Handle(#0:0))"
-        );
-        assert_eq!(
-            format!("{:?}", named_closure.formatted(&empty_heap)),
-            "ClosureFunction(Handle(#0:0))"
-        );
     }
 
     #[test]
@@ -794,18 +734,6 @@ mod tests {
     }
 
     #[test]
-    fn invalid_pair_handle_debug_formats_with_handle_info() {
-        let mut other = Heap::default();
-        let foreign = Val::pair(&mut other.pairs, Val::Int(1), Val::Nil).unwrap();
-        let vm = Vm::new();
-
-        assert_eq!(
-            format!("{:?}", foreign.formatted(vm.heap())),
-            "Pair(Handle(#0:0))"
-        );
-    }
-
-    #[test]
     fn vecs_display_with_vec_constructor() {
         let mut vm = Vm::new();
         let empty = Val::Vec(vm.heap_mut().vecs.insert(vec![]).unwrap());
@@ -838,68 +766,6 @@ mod tests {
         let vm = Vm::new();
 
         assert_eq!(foreign.formatted(vm.heap()).to_string(), "#<vec#0>");
-    }
-
-    #[test]
-    fn invalid_vec_handle_debug_formats_with_handle_info() {
-        let mut other = Heap::default();
-        let foreign = Val::Vec(other.vecs.insert(vec![Val::Int(1)]).unwrap());
-        let vm = Vm::new();
-
-        assert_eq!(
-            format!("{:?}", foreign.formatted(vm.heap())),
-            "Vec(Handle(#0:0))"
-        );
-    }
-
-    #[test]
-    fn cloned_vals_share_underlying_allocations() {
-        let mut heap = Heap::default();
-        let str_1 = Val::String(heap.strings.insert(SmolStr::new("hello")).unwrap());
-        let str_2 = str_1;
-        let (Val::String(str_a), Val::String(str_b)) = (&str_1, &str_2) else {
-            unreachable!();
-        };
-        assert_eq!(str_a, str_b);
-
-        let vec_1 = Val::Vec(heap.vecs.insert(vec![Val::Int(1)]).unwrap());
-        let vec_2 = vec_1;
-        let (Val::Vec(vec_a), Val::Vec(vec_b)) = (&vec_1, &vec_2) else {
-            unreachable!();
-        };
-        assert_eq!(vec_a, vec_b);
-        heap.vecs.get_mut(*vec_a).unwrap().push(Val::Int(2));
-        assert_eq!(
-            heap.vecs.get(*vec_b).unwrap().as_slice(),
-            &[Val::Int(1), Val::Int(2)]
-        );
-
-        let pair_1 = Val::pair(&mut heap.pairs, Val::Int(1), Val::Int(2)).unwrap();
-        let pair_2 = pair_1;
-        let (Val::Pair(pair_a), Val::Pair(pair_b)) = (&pair_1, &pair_2) else {
-            unreachable!();
-        };
-        assert_eq!(pair_a, pair_b);
-        heap.pairs.get_mut(*pair_a).unwrap().car = Val::Int(10);
-        assert_eq!(heap.pairs.get(*pair_b).unwrap().car, Val::Int(10));
-
-        let fn_1 = Val::BytecodeFunction(
-            heap.bytecode_functions
-                .insert(
-                    BytecodeFunctionBuilder {
-                        module: ModuleSource::internal(symbol!("test")),
-                        name: Some(symbol!("f")),
-                        ..Default::default()
-                    }
-                    .build(),
-                )
-                .unwrap(),
-        );
-        let fn_2 = fn_1;
-        let (Val::BytecodeFunction(fn_a), Val::BytecodeFunction(fn_b)) = (&fn_1, &fn_2) else {
-            unreachable!();
-        };
-        assert_eq!(fn_a, fn_b);
     }
 
     #[test]

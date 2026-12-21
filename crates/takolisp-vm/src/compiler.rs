@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use crate::{
-    Heap, ModuleSource, SlabOverflow,
+    Handle, Heap, Module, ModuleSource, SlabOverflow,
     ast::{Ast, AstKind},
     upvalue::UpvalueSource,
     val::{
@@ -101,14 +101,18 @@ impl FunctionScope {
         None
     }
 
-    fn into_bytecode(self, module: ModuleSource, name: Option<Symbol>) -> BytecodeFunction {
+    fn into_bytecode(
+        self,
+        module_handle: Handle<Module>,
+        name: Option<Symbol>,
+    ) -> BytecodeFunction {
         let captures = self
             .captures
             .into_iter()
             .map(|capture| capture.source)
             .collect();
         BytecodeFunctionBuilder {
-            module,
+            module_handle,
             name,
             parameters: self.parameters,
             locals_count: self.locals_count,
@@ -121,6 +125,7 @@ impl FunctionScope {
 
 pub struct Compiler<'a> {
     module_source: ModuleSource,
+    module_handle: Handle<Module>,
     heap: &'a mut Heap,
     scopes: Vec<FunctionScope>,
     declared_symbols: HashSet<Symbol>,
@@ -132,9 +137,10 @@ impl<'a> Compiler<'a> {
         heap: &'a mut Heap,
         parameters: Vec<Symbol>,
     ) -> Compiler<'a> {
-        heap.modules.get_or_create(&module_source);
+        let (module_handle, _) = heap.modules.get_or_create(&module_source);
         Compiler {
             module_source,
+            module_handle,
             heap,
             scopes: vec![FunctionScope::new(parameters)],
             declared_symbols: HashSet::new(),
@@ -161,7 +167,7 @@ impl<'a> Compiler<'a> {
         self.scopes
             .pop()
             .expect("compiler always has at least one scope")
-            .into_bytecode(self.module_source, None)
+            .into_bytecode(self.module_handle, None)
     }
 
     fn compile_root(&mut self, ast: &Ast, tail_call: bool) -> Result<(), CompilerError> {
@@ -199,7 +205,8 @@ impl<'a> Compiler<'a> {
                 let current_module = self
                     .heap
                     .modules
-                    .get_mut(&self.module_source)
+                    .source_to_id(&self.module_source)
+                    .and_then(|id| self.heap.modules.get_mut(id))
                     .ok_or_else(|| CompilerError::ModuleNotFound(self.module_source.clone()))?;
                 current_module.declare(*name);
                 self.declared_symbols.insert(*name);
@@ -211,18 +218,18 @@ impl<'a> Compiler<'a> {
                 if !is_top_level {
                     return Err(CompilerError::ImportNotAtTopLevel);
                 }
-                if self.heap.modules.get(&self.module_source).is_none() {
+                let Some(current_id) = self.heap.modules.source_to_id(&self.module_source) else {
                     return Err(CompilerError::ModuleNotFound(self.module_source.clone()));
-                }
+                };
                 if matches!(module, ModuleSource::Internal(_))
-                    && self.heap.modules.get(module).is_none()
+                    && self.heap.modules.source_to_id(module).is_none()
                 {
                     return Err(CompilerError::ModuleNotFound(module.clone()));
                 }
                 let current_module = self
                     .heap
                     .modules
-                    .get_mut(&self.module_source)
+                    .get_mut(current_id)
                     .expect("checked module exists");
                 match current_module.get_import(*alias) {
                     Some(existing) if existing == module => {}
@@ -351,7 +358,8 @@ impl<'a> Compiler<'a> {
                 let slot = self
                     .heap
                     .modules
-                    .get_mut(&self.module_source)
+                    .source_to_id(&self.module_source)
+                    .and_then(|id| self.heap.modules.get_mut(id))
                     .ok_or_else(|| CompilerError::ModuleNotFound(self.module_source.clone()))?
                     .declare(*name);
                 self.push(Instruction::Define(slot));
@@ -408,7 +416,8 @@ impl<'a> Compiler<'a> {
         let slot = self
             .heap
             .modules
-            .get_mut(&self.module_source)
+            .source_to_id(&self.module_source)
+            .and_then(|id| self.heap.modules.get_mut(id))
             .ok_or_else(|| {
                 std::hint::cold_path();
                 CompilerError::ModuleNotFound(self.module_source.clone())
@@ -428,7 +437,8 @@ impl<'a> Compiler<'a> {
             let current_module = self
                 .heap
                 .modules
-                .get(&self.module_source)
+                .source_to_id(&self.module_source)
+                .and_then(|id| self.heap.modules.get(id))
                 .ok_or_else(|| CompilerError::ModuleNotFound(self.module_source.clone()))?;
             let target_module = current_module.get_import(alias).cloned().ok_or_else(|| {
                 CompilerError::ImportNotFound {
@@ -440,6 +450,7 @@ impl<'a> Compiler<'a> {
                 .heap
                 .modules
                 .get_or_create(&target_module)
+                .1
                 .declare(name);
             self.push(Instruction::Lookup(target_module, slot));
             return Ok(());
@@ -462,7 +473,8 @@ impl<'a> Compiler<'a> {
         let current_module = self
             .heap
             .modules
-            .get(&self.module_source)
+            .source_to_id(&self.module_source)
+            .and_then(|id| self.heap.modules.get(id))
             .ok_or_else(|| CompilerError::ModuleNotFound(self.module_source.clone()))?;
         let target_module =
             if current_module.get(name).is_some() || self.declared_symbols.contains(&name) {
@@ -470,7 +482,7 @@ impl<'a> Compiler<'a> {
             } else if self
                 .heap
                 .modules
-                .get(&ModuleSource::GLOBAL)
+                .get(self.heap.modules.global_module())
                 .is_some_and(|global| global.get(name).is_some())
             {
                 ModuleSource::GLOBAL
@@ -480,7 +492,8 @@ impl<'a> Compiler<'a> {
         let slot = self
             .heap
             .modules
-            .get_mut(&target_module)
+            .source_to_id(&target_module)
+            .and_then(|id| self.heap.modules.get_mut(id))
             .ok_or_else(|| CompilerError::ModuleNotFound(target_module.clone()))?
             .declare(name);
         self.push(Instruction::Lookup(target_module, slot));
@@ -687,7 +700,7 @@ impl<'a> Compiler<'a> {
         let scope = self.scopes.pop().expect("pushed lambda scope must exist");
         compile_result?;
 
-        let bytecode_function = scope.into_bytecode(self.module_source.clone(), name);
+        let bytecode_function = scope.into_bytecode(self.module_handle, name);
         let has_captures = !bytecode_function.captures().is_empty();
         let handle = self.heap.bytecode_functions.insert(bytecode_function)?;
         if has_captures {
@@ -726,6 +739,7 @@ mod tests {
         let mut heap = Heap::default();
         heap.modules
             .get_or_create(&ModuleSource::GLOBAL)
+            .1
             .insert(symbol!("+"), Val::Int(0));
         let ast = Ast::parse_in(ModuleSource::USER, "+", &mut heap).unwrap();
         let bytecode = Compiler::new(
@@ -737,7 +751,8 @@ mod tests {
         .unwrap();
         let slot = heap
             .modules
-            .get(&ModuleSource::GLOBAL)
+            .source_to_id(&ModuleSource::GLOBAL)
+            .and_then(|id| heap.modules.get(id))
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
@@ -767,7 +782,8 @@ mod tests {
             .unwrap();
         let slot = heap
             .modules
-            .get(&ModuleSource::USER)
+            .source_to_id(&ModuleSource::USER)
+            .and_then(|id| heap.modules.get(id))
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
@@ -794,7 +810,8 @@ mod tests {
         .unwrap();
         let slot = heap
             .modules
-            .get(&ModuleSource::USER)
+            .source_to_id(&ModuleSource::USER)
+            .and_then(|id| heap.modules.get(id))
             .unwrap()
             .slot(symbol!("x"))
             .unwrap();
@@ -876,7 +893,8 @@ mod tests {
             .unwrap();
         let plus = heap
             .modules
-            .get(&ModuleSource::USER)
+            .source_to_id(&ModuleSource::USER)
+            .and_then(|id| heap.modules.get(id))
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
@@ -952,7 +970,8 @@ mod tests {
             .unwrap();
         let plus = heap
             .modules
-            .get(&ModuleSource::USER)
+            .source_to_id(&ModuleSource::USER)
+            .and_then(|id| heap.modules.get(id))
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
@@ -1030,7 +1049,8 @@ mod tests {
             .unwrap();
         let plus = heap
             .modules
-            .get(&ModuleSource::USER)
+            .source_to_id(&ModuleSource::USER)
+            .and_then(|id| heap.modules.get(id))
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
@@ -1096,7 +1116,8 @@ mod tests {
             .unwrap();
         let plus = heap
             .modules
-            .get(&ModuleSource::USER)
+            .source_to_id(&ModuleSource::USER)
+            .and_then(|id| heap.modules.get(id))
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
@@ -1124,7 +1145,8 @@ mod tests {
             .unwrap();
         let plus = heap
             .modules
-            .get(&ModuleSource::USER)
+            .source_to_id(&ModuleSource::USER)
+            .and_then(|id| heap.modules.get(id))
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
@@ -1151,7 +1173,8 @@ mod tests {
             .unwrap();
         let plus = heap
             .modules
-            .get(&ModuleSource::USER)
+            .source_to_id(&ModuleSource::USER)
+            .and_then(|id| heap.modules.get(id))
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
@@ -1182,7 +1205,8 @@ mod tests {
             .unwrap();
         let plus = heap
             .modules
-            .get(&ModuleSource::USER)
+            .source_to_id(&ModuleSource::USER)
+            .and_then(|id| heap.modules.get(id))
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
@@ -1215,9 +1239,10 @@ mod tests {
                 bytecode.instructions()
             );
         };
+        let user_handle = heap.modules.source_to_id(&ModuleSource::USER).unwrap();
         let plus = heap
             .modules
-            .get(&ModuleSource::USER)
+            .get(user_handle)
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
@@ -1232,7 +1257,7 @@ mod tests {
                     Instruction::Eval(2),
                     Instruction::Return,
                 ],
-                ..Default::default()
+                ..BytecodeFunctionBuilder::new(user_handle)
             }
             .build()
         );
@@ -1261,8 +1286,9 @@ mod tests {
                 bytecode.instructions()
             );
         };
+        let module_handle = heap.modules.source_to_id(&module).unwrap();
         let outer = heap.bytecode_functions.get(*outer_handle).unwrap();
-        assert_eq!(outer.module(), &module);
+        assert_eq!(outer.module_handle(), module_handle);
         let [
             Instruction::PushConst(Val::BytecodeFunction(inner_handle)),
             Instruction::Return,
@@ -1273,13 +1299,12 @@ mod tests {
                 outer.instructions()
             );
         };
-        let mod_ref = heap.modules.get(&module).unwrap();
+        let mod_ref = heap.modules.get(module_handle).unwrap();
         let plus = mod_ref.slot(symbol!("+")).unwrap();
         let z = mod_ref.slot(symbol!("z")).unwrap();
         assert_eq!(
             heap.bytecode_functions.get(*inner_handle).unwrap(),
             &BytecodeFunctionBuilder {
-                module: module.clone(),
                 parameters: vec![symbol!("y")],
                 instructions: vec![
                     Instruction::Lookup(module.clone(), plus),
@@ -1288,7 +1313,7 @@ mod tests {
                     Instruction::Eval(2),
                     Instruction::Return,
                 ],
-                ..Default::default()
+                ..BytecodeFunctionBuilder::new(module_handle)
             }
             .build()
         );
@@ -1358,7 +1383,8 @@ mod tests {
         );
         let plus = heap
             .modules
-            .get(&ModuleSource::USER)
+            .source_to_id(&ModuleSource::USER)
+            .and_then(|id| heap.modules.get(id))
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
@@ -1669,7 +1695,8 @@ mod tests {
             .unwrap();
         let x = heap
             .modules
-            .get(&ModuleSource::USER)
+            .source_to_id(&ModuleSource::USER)
+            .and_then(|id| heap.modules.get(id))
             .unwrap()
             .slot(symbol!("x"))
             .unwrap();
@@ -1687,10 +1714,20 @@ mod tests {
     fn compiling_in_missing_module_creates_module_entry() {
         let mut heap = Heap::default();
         let module_source = ModuleSource::file("examples/new_mod.tl");
-        assert!(heap.modules.get(&module_source).is_none());
+        assert!(
+            heap.modules
+                .source_to_id(&module_source)
+                .and_then(|id| heap.modules.get(id))
+                .is_none()
+        );
 
         Compiler::for_module(module_source.clone(), &mut heap);
-        assert!(heap.modules.get(&module_source).is_some());
+        assert!(
+            heap.modules
+                .source_to_id(&module_source)
+                .and_then(|id| heap.modules.get(id))
+                .is_some()
+        );
     }
 
     #[test]
@@ -1705,7 +1742,11 @@ mod tests {
 
         Compiler::for_module(module_source.clone(), &mut heap);
         assert_eq!(
-            heap.modules.get(&module_source).unwrap().get(existing),
+            heap.modules
+                .source_to_id(&module_source)
+                .and_then(|id| heap.modules.get(id))
+                .unwrap()
+                .get(existing),
             Some(Val::Int(7))
         );
     }
@@ -1725,7 +1766,11 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            heap.modules.get(&current).unwrap().get_import(symbol!("f")),
+            heap.modules
+                .source_to_id(&current)
+                .and_then(|id| heap.modules.get(id))
+                .unwrap()
+                .get_import(symbol!("f")),
             Some(&ModuleSource::file("path/to/file.tl"))
         );
         assert_eq!(
@@ -1750,7 +1795,11 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            heap.modules.get(&current).unwrap().get_import(symbol!("m")),
+            heap.modules
+                .source_to_id(&current)
+                .and_then(|id| heap.modules.get(id))
+                .unwrap()
+                .get_import(symbol!("m")),
             Some(&math_source)
         );
         assert_eq!(
@@ -1777,7 +1826,7 @@ mod tests {
     #[test]
     fn import_returns_module_not_found_if_current_module_missing() {
         let mut heap = Heap::default();
-        let current = ModuleSource::internal(symbol!("user"));
+        let current = ModuleSource::internal(symbol!("missing"));
         let expr = Ast::parse_in(
             current.clone(),
             r#"(import "path/to/file.tl" as f)"#,
@@ -1785,7 +1834,8 @@ mod tests {
         )
         .unwrap();
         let compiler = Compiler::for_module(current.clone(), &mut heap);
-        compiler.heap.modules.remove(&current);
+        let current_id = compiler.heap.modules.source_to_id(&current).unwrap();
+        compiler.heap.modules.remove(current_id);
 
         assert_eq!(
             compiler.compile(&expr),
@@ -1813,7 +1863,10 @@ mod tests {
             .compile(&expr)
             .unwrap();
 
-        let user_mod = heap.modules.get(&current).unwrap();
+        let user_mod = heap
+            .modules
+            .get(heap.modules.source_to_id(&current).unwrap())
+            .unwrap();
         assert_eq!(user_mod.get(existing), Some(Val::Int(99)));
         assert!(user_mod.is_declared(symbol!("fresh")));
         assert_eq!(user_mod.get(symbol!("fresh")), None);
@@ -1836,7 +1889,8 @@ mod tests {
 
         let g = heap
             .modules
-            .get(&current)
+            .source_to_id(&current)
+            .and_then(|id| heap.modules.get(id))
             .unwrap()
             .slot(symbol!("g"))
             .unwrap();
@@ -1872,7 +1926,8 @@ mod tests {
         let math_source = ModuleSource::file("lib/math.tl");
         let add = heap
             .modules
-            .get(&math_source)
+            .source_to_id(&math_source)
+            .and_then(|id| heap.modules.get(id))
             .unwrap()
             .slot(symbol!("add"))
             .unwrap();
@@ -1926,7 +1981,8 @@ mod tests {
         let math_source = ModuleSource::file("lib/math.tl");
         let add = heap
             .modules
-            .get(&math_source)
+            .source_to_id(&math_source)
+            .and_then(|id| heap.modules.get(id))
             .unwrap()
             .slot(symbol!("add"))
             .unwrap();
@@ -1950,7 +2006,8 @@ mod tests {
 
         let add = heap
             .modules
-            .get(&math_source)
+            .source_to_id(&math_source)
+            .and_then(|id| heap.modules.get(id))
             .unwrap()
             .slot(symbol!("add"))
             .unwrap();
@@ -2030,7 +2087,8 @@ mod tests {
         assert_eq!(res, Err(CompilerError::DefineNotAtTopLevel));
         assert_eq!(
             heap.modules
-                .get(&ModuleSource::USER)
+                .source_to_id(&ModuleSource::USER)
+                .and_then(|id| heap.modules.get(id))
                 .unwrap()
                 .get(symbol!("outer")),
             None
@@ -2092,7 +2150,8 @@ mod tests {
             .unwrap();
         let plus = heap
             .modules
-            .get(&ModuleSource::USER)
+            .source_to_id(&ModuleSource::USER)
+            .and_then(|id| heap.modules.get(id))
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
@@ -2123,7 +2182,8 @@ mod tests {
             .unwrap();
         let plus = heap
             .modules
-            .get(&ModuleSource::USER)
+            .source_to_id(&ModuleSource::USER)
+            .and_then(|id| heap.modules.get(id))
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
@@ -2183,9 +2243,10 @@ mod tests {
                 bytecode.instructions()
             );
         };
+        let user_handle = heap.modules.source_to_id(&ModuleSource::USER).unwrap();
         let plus = heap
             .modules
-            .get(&ModuleSource::USER)
+            .get(user_handle)
             .unwrap()
             .slot(symbol!("+"))
             .unwrap();
@@ -2208,7 +2269,7 @@ mod tests {
                     Instruction::Eval(2),
                     Instruction::Return,
                 ],
-                ..Default::default()
+                ..BytecodeFunctionBuilder::new(user_handle)
             }
             .build()
         );
@@ -2273,7 +2334,8 @@ mod tests {
             .unwrap();
         let x = heap
             .modules
-            .get(&ModuleSource::USER)
+            .source_to_id(&ModuleSource::USER)
+            .and_then(|id| heap.modules.get(id))
             .unwrap()
             .slot(symbol!("x"))
             .unwrap();
@@ -2386,7 +2448,8 @@ mod tests {
             .unwrap();
         let f = heap
             .modules
-            .get(&ModuleSource::USER)
+            .source_to_id(&ModuleSource::USER)
+            .and_then(|id| heap.modules.get(id))
             .unwrap()
             .slot(symbol!("f"))
             .unwrap();
@@ -2433,7 +2496,8 @@ mod tests {
             .unwrap();
         let f = heap
             .modules
-            .get(&ModuleSource::USER)
+            .source_to_id(&ModuleSource::USER)
+            .and_then(|id| heap.modules.get(id))
             .unwrap()
             .slot(symbol!("f"))
             .unwrap();

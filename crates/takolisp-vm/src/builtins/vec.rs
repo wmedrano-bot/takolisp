@@ -188,31 +188,4 @@ mod tests {
             VmErrorKind::IndexOutOfBounds { index: -1, len: 1 }
         );
     }
-
-    #[test]
-    fn meta_introspection_exposes_vec_bindings_and_docstrings() {
-        let mut vm = Vm::new();
-        vm.eval_str("(import meta)").unwrap();
-
-        let bindings = vm.eval_str("(meta.bindings 'vec)").unwrap();
-        assert_eq!(
-            bindings.formatted(vm.heap()).to_string(),
-            "(clear! pop! push! set!)"
-        );
-
-        for (name, func) in [
-            ("clear!", &CLEAR_FN),
-            ("pop!", &POP_FN),
-            ("push!", &PUSH_FN),
-            ("set!", &SET_FN),
-        ] {
-            let doc = vm
-                .eval_str(&format!("(meta.docstring 'vec '{name})"))
-                .unwrap();
-            assert_eq!(
-                doc.try_as_smol_str(&vm.heap().strings).unwrap(),
-                func.docstring()
-            );
-        }
-    }
 }

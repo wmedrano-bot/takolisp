@@ -238,81 +238,43 @@ mod tests {
     use crate::{Vm, error::assert_vm_err};
 
     #[test]
-    fn nil_predicate_matches_only_nil() {
+    fn type_predicates_match_only_their_respective_types() {
         let mut vm = Vm::new();
-        assert_eq!(vm.eval_str("(nil? (begin))"), Ok(Val::Bool(true)));
-        assert_eq!(vm.eval_str("(nil? #false)"), Ok(Val::Bool(false)));
-    }
+        let cases = [
+            ("(nil? (begin))", true),
+            ("(nil? #false)", false),
+            ("(bool? #false)", true),
+            ("(bool? 0)", false),
+            ("(int? 42)", true),
+            ("(int? 42.0)", false),
+            ("(float? 42.0)", true),
+            ("(float? 42)", false),
+            ("(number? 42)", true),
+            ("(number? 42.0)", true),
+            (r#"(number? "42")"#, false),
+            (r#"(string? "hi")"#, true),
+            ("(string? 'hi)", false),
+            ("(string? 42)", false),
+            ("(symbol? (type-of 1))", true),
+            (r#"(symbol? "int")"#, false),
+            ("(symbol? 42)", false),
+            ("(pair? (cons 1 2))", true),
+            ("(pair? (list 1))", true),
+            ("(pair? (list))", false),
+            ("(pair? (vec 1))", false),
+            ("(vec? (vec 1))", true),
+            ("(vec? 1)", false),
+            ("(vec? (list 1))", false),
+            ("(vec? (cons 1 2))", false),
+            ("(fn? +)", true),
+            ("(fn? (lambda (x) x))", true),
+            ("(fn? ((lambda (x) (lambda () x)) 1))", true),
+            ("(fn? 1)", false),
+        ];
 
-    #[test]
-    fn bool_predicate_matches_only_booleans() {
-        let mut vm = Vm::new();
-        assert_eq!(vm.eval_str("(bool? #false)"), Ok(Val::Bool(true)));
-        assert_eq!(vm.eval_str("(bool? 0)"), Ok(Val::Bool(false)));
-    }
-
-    #[test]
-    fn int_predicate_matches_only_integers() {
-        let mut vm = Vm::new();
-        assert_eq!(vm.eval_str("(int? 42)"), Ok(Val::Bool(true)));
-        assert_eq!(vm.eval_str("(int? 42.0)"), Ok(Val::Bool(false)));
-    }
-
-    #[test]
-    fn float_predicate_matches_only_floats() {
-        let mut vm = Vm::new();
-        assert_eq!(vm.eval_str("(float? 42.0)"), Ok(Val::Bool(true)));
-        assert_eq!(vm.eval_str("(float? 42)"), Ok(Val::Bool(false)));
-    }
-
-    #[test]
-    fn number_predicate_matches_ints_and_floats() {
-        let mut vm = Vm::new();
-        assert_eq!(vm.eval_str("(number? 42)"), Ok(Val::Bool(true)));
-        assert_eq!(vm.eval_str("(number? 42.0)"), Ok(Val::Bool(true)));
-        assert_eq!(vm.eval_str(r#"(number? "42")"#), Ok(Val::Bool(false)));
-    }
-
-    #[test]
-    fn string_predicate_matches_only_strings() {
-        let mut vm = Vm::new();
-        assert_eq!(vm.eval_str(r#"(string? "hi")"#), Ok(Val::Bool(true)));
-    }
-
-    #[test]
-    fn symbol_predicate_matches_only_symbols() {
-        let mut vm = Vm::new();
-        assert_eq!(vm.eval_str("(symbol? (type-of 1))"), Ok(Val::Bool(true)));
-    }
-
-    #[test]
-    fn pair_predicate_matches_only_pairs() {
-        let mut vm = Vm::new();
-        assert_eq!(vm.eval_str("(pair? (cons 1 2))"), Ok(Val::Bool(true)));
-        assert_eq!(vm.eval_str("(pair? (list 1))"), Ok(Val::Bool(true)));
-        assert_eq!(vm.eval_str("(pair? (list))"), Ok(Val::Bool(false)));
-        assert_eq!(vm.eval_str("(pair? (vec 1))"), Ok(Val::Bool(false)));
-    }
-
-    #[test]
-    fn vec_predicate_matches_only_vecs() {
-        let mut vm = Vm::new();
-        assert_eq!(vm.eval_str("(vec? (vec 1))"), Ok(Val::Bool(true)));
-        assert_eq!(vm.eval_str("(vec? 1)"), Ok(Val::Bool(false)));
-        assert_eq!(vm.eval_str("(vec? (list 1))"), Ok(Val::Bool(false)));
-        assert_eq!(vm.eval_str("(vec? (cons 1 2))"), Ok(Val::Bool(false)));
-    }
-
-    #[test]
-    fn fn_predicate_matches_all_callable_values() {
-        let mut vm = Vm::new();
-        assert_eq!(vm.eval_str("(fn? +)"), Ok(Val::Bool(true)));
-        assert_eq!(vm.eval_str("(fn? (lambda (x) x))"), Ok(Val::Bool(true)));
-        assert_eq!(
-            vm.eval_str("(fn? ((lambda (x) (lambda () x)) 1))"),
-            Ok(Val::Bool(true))
-        );
-        assert_eq!(vm.eval_str("(fn? 1)"), Ok(Val::Bool(false)));
+        for (expr, expected) in cases {
+            assert_eq!(vm.eval_str(expr), Ok(Val::Bool(expected)), "{expr}");
+        }
     }
 
     #[test]

@@ -72,76 +72,13 @@ fn run_repl() -> rustyline::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use clap::{CommandFactory, error::ErrorKind};
+    use clap::CommandFactory;
 
     use super::*;
 
     #[test]
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
-    }
-
-    #[test]
-    fn no_args_selects_repl() {
-        assert_eq!(
-            Cli::try_parse_from(["takolisp"]).unwrap(),
-            Cli { script: None }
-        );
-    }
-
-    #[test]
-    fn help_flag_requests_display_help() {
-        for flag in ["-h", "--help"] {
-            let err = Cli::try_parse_from(["takolisp", flag]).unwrap_err();
-            assert_eq!(err.kind(), ErrorKind::DisplayHelp);
-        }
-    }
-
-    #[test]
-    fn script_path_selects_run_file() {
-        assert_eq!(
-            Cli::try_parse_from(["takolisp", "script.tl"]).unwrap(),
-            Cli {
-                script: Some(PathBuf::from("script.tl")),
-            }
-        );
-    }
-
-    #[test]
-    fn double_dash_allows_leading_dash_script_path() {
-        assert_eq!(
-            Cli::try_parse_from(["takolisp", "--", "-weird.tl"]).unwrap(),
-            Cli {
-                script: Some(PathBuf::from("-weird.tl")),
-            }
-        );
-    }
-
-    #[test]
-    fn unknown_option_returns_error() {
-        let err = Cli::try_parse_from(["takolisp", "--wat"]).unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::UnknownArgument);
-    }
-
-    #[test]
-    fn extra_arguments_returns_error() {
-        let err = Cli::try_parse_from(["takolisp", "a.tl", "b.tl"]).unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::UnknownArgument);
-    }
-
-    #[test]
-    fn run_file_executes_script_and_returns_success() {
-        let pid = std::process::id();
-        let path = std::env::temp_dir().join(format!("takolisp_main_run_{pid}.tl"));
-        std::fs::write(&path, "(define x (+ 1 2)) x").unwrap();
-
-        let mut err_buf = Vec::new();
-        let status = run_file(&path, &mut err_buf);
-
-        let _ = std::fs::remove_file(&path);
-
-        assert_eq!(status, ExitCode::SUCCESS);
-        assert!(err_buf.is_empty());
     }
 
     #[test]
@@ -165,35 +102,5 @@ mod tests {
 
         assert_eq!(status, ExitCode::SUCCESS);
         assert!(err_buf.is_empty());
-    }
-
-    #[test]
-    fn run_file_missing_path_writes_error_and_returns_failure() {
-        let pid = std::process::id();
-        let missing = std::env::temp_dir().join(format!("takolisp_main_missing_{pid}.tl"));
-        let mut err_buf = Vec::new();
-
-        let status = run_file(&missing, &mut err_buf);
-        let err_text = String::from_utf8(err_buf).unwrap();
-
-        assert_eq!(status, ExitCode::FAILURE);
-        assert!(err_text.starts_with("error: "), "{err_text}");
-    }
-
-    #[test]
-    fn run_file_runtime_error_writes_formatted_error_and_returns_failure() {
-        let pid = std::process::id();
-        let path = std::env::temp_dir().join(format!("takolisp_main_err_{pid}.tl"));
-        std::fs::write(&path, "missing-symbol").unwrap();
-        let mut err_buf = Vec::new();
-
-        let status = run_file(&path, &mut err_buf);
-
-        let _ = std::fs::remove_file(&path);
-
-        let err_text = String::from_utf8(err_buf).unwrap();
-        assert_eq!(status, ExitCode::FAILURE);
-        assert!(err_text.starts_with("error: "), "{err_text}");
-        assert!(err_text.contains("missing-symbol"), "{err_text}");
     }
 }

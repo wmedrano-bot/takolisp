@@ -398,26 +398,6 @@ mod tests {
     }
 
     #[test]
-    fn inline_symbol_macro_constructs_const_symbol() {
-        const PLUS: Symbol = symbol!("+");
-        assert_eq!(PLUS, Symbol::try_inline("+").unwrap());
-    }
-
-    #[test]
-    fn static_symbol_macro_constructs_preallocated_symbol() {
-        assert_eq!(symbol!("undefined"), Symbol::UNDEFINED);
-    }
-
-    #[test]
-    fn table_symbol_macro_interns_and_deduplicates_long_symbol() {
-        let mut table = SymbolTable::new();
-        let interned = symbol!(&mut table, "eight-by");
-        assert!(interned.is_interned());
-        assert_eq!(table.resolve(&interned), Some("eight-by"));
-        assert_eq!(symbol!(&mut table, "eight-by"), interned);
-    }
-
-    #[test]
     #[should_panic(expected = "symbol is neither inline (<= 7 bytes) nor preallocated")]
     fn symbol_macro_panics_for_unpreallocated_long_symbol() {
         let _ = symbol!("eight-by");

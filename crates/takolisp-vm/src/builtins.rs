@@ -126,9 +126,59 @@ pub(crate) fn write_val_unquoted(out: &mut impl std::fmt::Write, heap: &Heap, va
 mod tests {
     use smol_str::SmolStr;
 
-    use crate::{symbol, val::Symbol};
+    use crate::{Vm, symbol, val::Symbol};
 
     use super::*;
+
+    #[test]
+    fn exact_args_validates_argument_count() {
+        assert_eq!(exact_args::<0>(&[]), Ok(&[]));
+        assert_eq!(
+            exact_args::<0>(&[Val::Int(1)]),
+            Err(VmErrorKind::TooManyArguments)
+        );
+        assert_eq!(
+            exact_args::<2>(&[Val::Int(1)]),
+            Err(VmErrorKind::MissingArgument)
+        );
+        assert_eq!(
+            exact_args::<2>(&[Val::Int(1), Val::Int(2)]),
+            Ok(&[Val::Int(1), Val::Int(2)])
+        );
+        assert_eq!(
+            exact_args::<2>(&[Val::Int(1), Val::Int(2), Val::Int(3)]),
+            Err(VmErrorKind::TooManyArguments)
+        );
+    }
+
+    #[test]
+    fn meta_introspection_exposes_builtin_module_bindings_and_docstrings() {
+        let mut vm = Vm::new();
+        vm.eval_str("(import meta)").unwrap();
+
+        for (module, expected_bindings, builtins) in [
+            ("fs", "(mkdir read write)", fs::BUILTINS),
+            (
+                "str",
+                "(contains? join replace slice split trim)",
+                string::BUILTINS,
+            ),
+            ("vec", "(clear! pop! push! set!)", vec::BUILTINS),
+        ] {
+            let bindings = vm.eval_str(&format!("(meta.bindings '{module})")).unwrap();
+            assert_eq!(bindings.formatted(vm.heap()).to_string(), expected_bindings);
+
+            for &func in builtins {
+                let doc = vm
+                    .eval_str(&format!("(meta.docstring '{module} '{})", func.name()))
+                    .unwrap();
+                assert_eq!(
+                    doc.try_as_smol_str(&vm.heap().strings).unwrap(),
+                    func.docstring()
+                );
+            }
+        }
+    }
 
     #[test]
     fn all_builtins_have_matching_docstrings() {
@@ -325,9 +375,10 @@ mod tests {
         use crate::val::function::{BytecodeFunctionBuilder, ClosureFunction};
 
         let mut other_heap = Heap::default();
+        let global_module = other_heap.modules.global_module();
         let bytecode_handle = other_heap
             .bytecode_functions
-            .insert(BytecodeFunctionBuilder::default().build())
+            .insert(BytecodeFunctionBuilder::new(global_module).build())
             .unwrap();
         let closure_handle = other_heap
             .closure_functions
