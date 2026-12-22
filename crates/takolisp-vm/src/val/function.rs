@@ -154,17 +154,18 @@ impl PartialEq for ClosureFunction {
     }
 }
 
-pub struct BytecodeFunctionBuilder {
-    pub module_handle: Handle<Module>,
-    pub name: Option<Symbol>,
-    pub parameters: Vec<Symbol>,
-    pub locals_count: usize,
-    pub instructions: Vec<Instruction>,
-    pub captures: Box<[UpvalueSource]>,
+pub(crate) struct BytecodeFunctionBuilder {
+    pub(crate) module_handle: Handle<Module>,
+    pub(crate) name: Option<Symbol>,
+    pub(crate) parameters: Vec<Symbol>,
+    pub(crate) locals_count: usize,
+    pub(crate) instructions: Vec<Instruction>,
+    pub(crate) captures: Box<[UpvalueSource]>,
 }
 
 impl BytecodeFunctionBuilder {
-    pub fn new(module_handle: Handle<Module>) -> Self {
+    #[cfg(test)]
+    pub(crate) fn new(module_handle: Handle<Module>) -> Self {
         Self {
             module_handle,
             name: None,
@@ -174,7 +175,7 @@ impl BytecodeFunctionBuilder {
             captures: Box::default(),
         }
     }
-    pub fn build(self) -> BytecodeFunction {
+    pub(crate) fn build(self) -> BytecodeFunction {
         BytecodeFunction {
             module_handle: self.module_handle,
             name: self.name,

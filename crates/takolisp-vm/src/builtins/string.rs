@@ -7,32 +7,32 @@ use crate::{
     val::{Val, function::NativeFunction},
 };
 
-pub static SLICE_FN: NativeFunction = NativeFunction::new(
+pub(super) static SLICE_FN: NativeFunction = NativeFunction::new(
     "slice",
     slice_fn,
     "(slice s start [end])\nReturn the substring of s from UTF-8 byte offset start to end (defaulting to the end of s).",
 );
-pub static SPLIT_FN: NativeFunction = NativeFunction::new(
+pub(super) static SPLIT_FN: NativeFunction = NativeFunction::new(
     "split",
     split_fn,
     "(split s sep)\nSplit s by sep into a list of strings (an empty sep splits into individual characters).",
 );
-pub static JOIN_FN: NativeFunction = NativeFunction::new(
+pub(super) static JOIN_FN: NativeFunction = NativeFunction::new(
     "join",
     join_fn,
     "(join parts sep)\nJoin a list or vec of strings with sep between each element.",
 );
-pub static REPLACE_FN: NativeFunction = NativeFunction::new(
+pub(super) static REPLACE_FN: NativeFunction = NativeFunction::new(
     "replace",
     replace_fn,
     "(replace s from to)\nReturn a new string with all occurrences of from in s replaced by to.",
 );
-pub static CONTAINS_FN: NativeFunction = NativeFunction::new(
+pub(super) static CONTAINS_FN: NativeFunction = NativeFunction::new(
     "contains?",
     contains_fn,
     "(contains? s substr)\nReturn #true if s contains substr.",
 );
-pub static TRIM_FN: NativeFunction = NativeFunction::new(
+pub(super) static TRIM_FN: NativeFunction = NativeFunction::new(
     "trim",
     trim_fn,
     "(trim s)\nReturn s with leading and trailing whitespace removed.",
@@ -47,7 +47,7 @@ pub(crate) const BUILTINS: &[&NativeFunction] = &[
     &TRIM_FN,
 ];
 
-pub fn register(heap: &mut Heap) -> Module {
+pub(crate) fn register(heap: &mut Heap) -> Module {
     register_module(ModuleSource::STR, BUILTINS, heap)
 }
 

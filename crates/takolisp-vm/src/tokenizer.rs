@@ -4,15 +4,15 @@ pub type Span = Range<usize>;
 
 /// Refers to a subset of a source string.
 #[derive(Copy, Clone, Debug, PartialEq)]
-pub struct Token {
+pub(crate) struct Token {
     /// The location within the source.
-    pub span: Span,
+    pub(crate) span: Span,
     /// The kind of token.
-    pub kind: TokenKind,
+    pub(crate) kind: TokenKind,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum TokenKind {
+pub(crate) enum TokenKind {
     OpenParen,
     CloseParen,
     Quote,
@@ -23,14 +23,14 @@ pub enum TokenKind {
 }
 
 /// Converts text into a stream of tokens.
-pub struct Tokenizer<'a> {
+pub(crate) struct Tokenizer<'a> {
     position: usize,
     source: &'a str,
 }
 
 impl<'a> Tokenizer<'a> {
     /// Create a new [`Tokenizer`] from a source string.
-    pub fn new(source: &'a str) -> Self {
+    pub(crate) fn new(source: &'a str) -> Self {
         Tokenizer {
             position: 0,
             source,
@@ -38,7 +38,7 @@ impl<'a> Tokenizer<'a> {
     }
 
     /// Get the source string for the corresponding [`Span`].
-    pub fn source(&self, span: Span) -> &str {
+    pub(crate) fn source(&self, span: Span) -> &str {
         &self.source[span]
     }
 }

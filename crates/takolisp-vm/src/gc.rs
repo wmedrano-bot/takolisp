@@ -13,14 +13,14 @@ use crate::{
     },
 };
 
-pub struct GarbageCollector<'a> {
+struct GarbageCollector<'a> {
     heap: &'a mut Heap,
     state: MarkState,
 }
 
 impl<'a> GarbageCollector<'a> {
     #[must_use]
-    pub fn new(vm: &'a mut Vm) -> Self {
+    fn new(vm: &'a mut Vm) -> Self {
         let heap = &mut vm.heap;
         let mut state = MarkState::new(heap);
         for (_, module) in heap.modules.iter() {
@@ -35,19 +35,19 @@ impl<'a> GarbageCollector<'a> {
         GarbageCollector { heap, state }
     }
 
-    pub fn mark(&mut self, val: Val) {
+    fn mark(&mut self, val: Val) {
         self.state.mark(self.heap, val);
         self.state.drain(self.heap);
     }
 
-    pub fn mark_all(&mut self, vals: &[Val]) {
+    fn mark_all(&mut self, vals: &[Val]) {
         for val in vals {
             self.state.mark(self.heap, *val);
         }
         self.state.drain(self.heap);
     }
 
-    pub fn sweep(self) {
+    fn sweep(self) {
         self.heap
             .strings
             .retain(|handle| self.state.strings.is_marked(handle));
@@ -224,7 +224,7 @@ impl MarkState {
     }
 }
 
-pub struct SlabMarker<T> {
+struct SlabMarker<T> {
     marked: IntSet,
     _t: PhantomData<T>,
 }

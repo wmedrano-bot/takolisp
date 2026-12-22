@@ -6,32 +6,35 @@ use crate::{
 
 /// An error associated with [`ValReader`].
 #[derive(Debug, PartialEq, Eq)]
-pub struct ValReadError {
-    pub kind: ReaderErrorKind,
-    pub span: Span,
+#[cfg(test)]
+pub(crate) struct ValReadError {
+    pub(crate) kind: ReaderErrorKind,
+    pub(crate) span: Span,
 }
 
 #[non_exhaustive]
 #[derive(Debug, PartialEq, Eq)]
-pub enum ReaderErrorKind {
+pub(crate) enum ReaderErrorKind {
     UnexpectedCloseParen,
     UnclosedParen,
     UnterminatedString,
     InvalidEscape,
     UnterminatedQuote,
+    #[allow(dead_code)]
     HeapOverflow,
 }
 
 /// Parse text as [`Val`] objects.
 #[derive(Debug)]
-pub struct ValReader<'a> {
+#[cfg(test)]
+pub(crate) struct ValReader<'a> {
     heap: &'a mut Heap,
     atom: Option<Val>,
     lists: Vec<Vec<Val>>,
 }
 
 /// A single element parsed from a token.
-pub enum Atom<'a> {
+pub(crate) enum Atom<'a> {
     Identifier(&'a str),
     Bool(bool),
     Int(i64),
@@ -41,7 +44,7 @@ pub enum Atom<'a> {
 
 impl<'a> Atom<'a> {
     /// Parse boolean and numeric literals, falling back to an identifier for all others.
-    pub fn parse_identifier(source: &'a str) -> Self {
+    pub(crate) fn parse_identifier(source: &'a str) -> Self {
         match source {
             "#true" => return Self::Bool(true),
             "#false" => return Self::Bool(false),
@@ -63,7 +66,7 @@ impl<'a> Atom<'a> {
 
     /// Parse a quoted string, decoding `\n`, `\t`, `\r`, `\0`, `\b`, `\f`,
     /// `\\`, and `\"` escapes. Unknown escapes are rejected.
-    pub fn parse_string(source: &str) -> Result<Self, ReaderErrorKind> {
+    pub(crate) fn parse_string(source: &str) -> Result<Self, ReaderErrorKind> {
         let contents = source
             .strip_prefix('"')
             .and_then(|s| s.strip_suffix('"'))
@@ -92,7 +95,7 @@ impl<'a> Atom<'a> {
         Ok(Self::String(value))
     }
 
-    pub fn to_val(self, heap: &mut Heap) -> Result<Val, SlabOverflow> {
+    pub(crate) fn into_val(self, heap: &mut Heap) -> Result<Val, SlabOverflow> {
         Ok(match self {
             Atom::Identifier(ident) => Val::Symbol(heap.symbols.intern(ident)),
             Atom::Bool(b) => Val::Bool(b),
@@ -103,8 +106,9 @@ impl<'a> Atom<'a> {
     }
 }
 
+#[cfg(test)]
 impl<'a> ValReader<'a> {
-    pub fn new(heap: &'a mut Heap) -> Self {
+    pub(crate) fn new(heap: &'a mut Heap) -> Self {
         Self {
             heap,
             atom: None,
@@ -120,6 +124,7 @@ impl<'a> ValReader<'a> {
     }
 }
 
+#[cfg(test)]
 impl Reader for ValReader<'_> {
     type Value = Val;
     type Err = ValReadError;
@@ -147,7 +152,7 @@ impl Reader for ValReader<'_> {
 
     fn visit_atom(&mut self, atom: Atom, token: Token) -> Result<(), Self::Err> {
         let val = atom
-            .to_val(self.heap)
+            .into_val(self.heap)
             .map_err(|_| self.error(ReaderErrorKind::HeapOverflow, token))?;
         self.push_val(val);
         Ok(())
@@ -165,7 +170,7 @@ impl Reader for ValReader<'_> {
     }
 }
 
-pub trait Reader: Sized {
+pub(crate) trait Reader: Sized {
     /// The type to parse an expression into.
     type Value;
 
@@ -201,7 +206,7 @@ pub trait Reader: Sized {
 }
 
 /// An iterator over values.
-pub struct ReaderIter<'a, R> {
+pub(crate) struct ReaderIter<'a, R> {
     reader: R,
     tokenizer: Tokenizer<'a>,
 }

@@ -5,21 +5,23 @@ use crate::{
 };
 
 mod collection;
-pub mod fs;
+pub(crate) mod fs;
 mod io;
 mod math;
-pub mod meta;
+pub(crate) mod meta;
 mod pair;
-pub mod string;
+pub(crate) mod string;
 mod types;
-pub mod vec;
+pub(crate) mod vec;
 
-pub use collection::*;
-pub use io::*;
-pub use math::*;
-pub use pair::*;
-pub use types::*;
-pub use vec::VEC_FN;
+use collection::*;
+use io::*;
+#[cfg(test)]
+pub(crate) use math::PLUS_FN;
+use math::*;
+use pair::*;
+use types::*;
+use vec::VEC_FN;
 
 const BUILTINS: &[&NativeFunction] = &[
     // Math, comparisons, and equality
@@ -88,7 +90,7 @@ pub(crate) fn register_module(
     )
 }
 
-pub fn register(heap: &mut Heap) -> Module {
+pub(crate) fn register(heap: &mut Heap) -> Module {
     register_module(ModuleSource::GLOBAL, BUILTINS, heap)
 }
 

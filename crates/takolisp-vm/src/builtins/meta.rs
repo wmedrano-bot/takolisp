@@ -9,17 +9,17 @@ use crate::{
     val::{Symbol, Val, function::NativeFunction},
 };
 
-pub static DOCSTRING_FN: NativeFunction = NativeFunction::new(
+pub(super) static DOCSTRING_FN: NativeFunction = NativeFunction::new(
     "docstring",
     docstring_fn,
     "(docstring val) / (docstring module name)\nReturn the docstring of a value or of symbol name in a loaded module, or an empty string if none is defined.",
 );
-pub static MODULES_FN: NativeFunction = NativeFunction::new(
+pub(super) static MODULES_FN: NativeFunction = NativeFunction::new(
     "modules",
     modules_fn,
     "(modules)\nReturn a sorted list of all loaded modules (symbols for internal modules, strings for file modules).",
 );
-pub static BINDINGS_FN: NativeFunction = NativeFunction::new(
+pub(super) static BINDINGS_FN: NativeFunction = NativeFunction::new(
     "bindings",
     bindings_fn,
     "(bindings module)\nReturn a sorted list of symbols for all bound variables in a loaded module.",
@@ -27,7 +27,7 @@ pub static BINDINGS_FN: NativeFunction = NativeFunction::new(
 
 pub(crate) const BUILTINS: &[&NativeFunction] = &[&DOCSTRING_FN, &MODULES_FN, &BINDINGS_FN];
 
-pub fn register(heap: &mut Heap) -> Module {
+pub(crate) fn register(heap: &mut Heap) -> Module {
     register_module(ModuleSource::META, BUILTINS, heap)
 }
 

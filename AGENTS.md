@@ -34,3 +34,12 @@ CI enforces formatting and strict Clippy lints:
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 ```
+
+## Public API & Visibility
+
+- Keep crate modules private in `lib.rs` and re-export all public types via `pub use` at the crate root (e.g., `crates/takolisp-vm/src/lib.rs`).
+- Use the minimum visibility required for building and testing on all internal modules, types, fields, methods, functions, and statics (private, `pub(super)`, or `pub(crate)`). Gate test-only modules/items with `#[cfg(test)]`.
+- When changing visibility or adding internal items, check for stray `pub` items:
+  ```bash
+  RUSTFLAGS="-W unreachable-pub -D warnings" cargo check -p takolisp-vm --all-targets
+  ```

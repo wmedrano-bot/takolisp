@@ -7,17 +7,17 @@ use crate::{
     val::{Val, function::NativeFunction},
 };
 
-pub static READ_FN: NativeFunction = NativeFunction::new(
+pub(super) static READ_FN: NativeFunction = NativeFunction::new(
     "read",
     read_fn,
     "(read path)\nRead the UTF-8 contents of the file at path and return them as a string.",
 );
-pub static WRITE_FN: NativeFunction = NativeFunction::new(
+pub(super) static WRITE_FN: NativeFunction = NativeFunction::new(
     "write",
     write_fn,
     "(write path content)\nWrite the UTF-8 string content to the file at path (creating or truncating it) and return undefined.",
 );
-pub static MKDIR_FN: NativeFunction = NativeFunction::new(
+pub(super) static MKDIR_FN: NativeFunction = NativeFunction::new(
     "mkdir",
     mkdir_fn,
     "(mkdir path)\nCreate directory path and any missing parent directories, returning undefined.",
@@ -25,7 +25,7 @@ pub static MKDIR_FN: NativeFunction = NativeFunction::new(
 
 pub(crate) const BUILTINS: &[&NativeFunction] = &[&READ_FN, &WRITE_FN, &MKDIR_FN];
 
-pub fn register(heap: &mut Heap) -> Module {
+pub(crate) fn register(heap: &mut Heap) -> Module {
     register_module(ModuleSource::FS, BUILTINS, heap)
 }
 

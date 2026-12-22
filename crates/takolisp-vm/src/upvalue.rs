@@ -19,7 +19,7 @@ struct OpenUpvalue {
 }
 
 impl OpenUpvalues {
-    pub fn open(
+    pub(crate) fn open(
         &mut self,
         stack_idx: usize,
         slab: &mut Slab<Upvalue>,
@@ -43,7 +43,7 @@ impl OpenUpvalues {
         }
     }
 
-    pub fn close(self, stack: &[Val], slab: &mut Slab<Upvalue>) {
+    pub(crate) fn close(self, stack: &[Val], slab: &mut Slab<Upvalue>) {
         for OpenUpvalue {
             idx: stack_idx,
             upvalue,

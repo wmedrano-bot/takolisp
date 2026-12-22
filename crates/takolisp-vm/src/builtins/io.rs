@@ -7,12 +7,12 @@ use crate::{
     val::{Val, function::NativeFunction},
 };
 
-pub static PRINT_FN: NativeFunction = NativeFunction::new(
+pub(super) static PRINT_FN: NativeFunction = NativeFunction::new(
     "print",
     print_fn,
     "(print val ...)\nPrint arguments to stdout separated by spaces (without quotes on strings) and return undefined.",
 );
-pub static PRINTLN_FN: NativeFunction = NativeFunction::new(
+pub(super) static PRINTLN_FN: NativeFunction = NativeFunction::new(
     "println",
     println_fn,
     "(println val ...)\nPrint arguments to stdout separated by spaces followed by a newline and return undefined.",

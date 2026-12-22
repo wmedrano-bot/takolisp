@@ -1,31 +1,40 @@
 /// Parse text into AST (abstract syntax tree).
-pub mod ast;
+mod ast;
 /// A collection of builtin native functions.
 mod builtins;
 /// Custom collection types optimized for the VM.
-pub mod collections;
+mod collections;
 /// Compile Ast into bytecode.
-pub mod compiler;
+mod compiler;
 /// Takolisp error types.
-pub mod error;
+mod error;
 /// Garbage collector.
-pub mod gc;
+#[cfg(test)]
+mod gc;
 /// Managed heap storage for VM objects.
-pub mod heap;
+mod heap;
 /// Module sources and global symbol storage.
-pub mod module;
+mod module;
 /// Parse text into datastructures.
-pub mod reader;
+mod reader;
 /// Tokenize text into stream of Lisp tokens.
 mod tokenizer;
 /// Datastructures to manage closures.
-pub mod upvalue;
+mod upvalue;
 /// Defines the value type that can hold an object of any type.
-pub mod val;
+mod val;
 /// Bytecode virtual machine and execution engine.
-pub mod vm;
+mod vm;
 
+pub use ast::{AstBuilderError, AstBuilderErrorKind};
 pub use collections::{Handle, InvalidHandle, Slab, SlabOverflow};
+pub use error::{FormattedVmError, IoError, StackFrame, StackTrace, VmError, VmErrorKind};
 pub use heap::Heap;
-pub use module::{Module, ModuleSource, Slot};
+pub use module::{LoadState, Module, ModuleRegistry, ModuleSource, Slot};
+pub use tokenizer::Span;
+pub use upvalue::UpvalueSource;
+pub use val::{
+    Custom, CustomVal, FormattedVal, Pair, Symbol, SymbolTable, Val,
+    function::{BytecodeFunction, ClosureFunction, Instruction, NativeFunction},
+};
 pub use vm::Vm;

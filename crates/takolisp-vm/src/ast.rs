@@ -9,15 +9,15 @@ use crate::{
 
 /// An abstract syntax tree that can be converted into executable bytecode.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Ast {
+pub(crate) struct Ast {
     /// The span of the Ast within its source code.
-    pub span: Span,
+    pub(crate) span: Span,
     /// The data for the Ast node.
-    pub kind: AstKind,
+    pub(crate) kind: AstKind,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum AstKind {
+pub(crate) enum AstKind {
     Const(Val),
     Eval {
         func: Box<Ast>,
@@ -74,7 +74,7 @@ impl Default for AstKind {
 }
 
 impl Ast {
-    pub fn parse_in(
+    pub(crate) fn parse_in(
         module: ModuleSource,
         source: &str,
         heap: &mut Heap,
@@ -661,7 +661,7 @@ struct OpenList {
     items: Vec<SExpr>,
 }
 
-pub struct AstBuilder<'a> {
+pub(crate) struct AstBuilder<'a> {
     module: ModuleSource,
     heap: &'a mut Heap,
     expr: Option<SExpr>,
@@ -751,7 +751,7 @@ impl std::fmt::Display for AstBuilderError {
 impl std::error::Error for AstBuilderError {}
 
 impl<'a> AstBuilder<'a> {
-    pub fn new(module: ModuleSource, heap: &'a mut Heap) -> Self {
+    pub(crate) fn new(module: ModuleSource, heap: &'a mut Heap) -> Self {
         Self {
             module,
             heap,
@@ -815,7 +815,7 @@ impl Reader for AstBuilder<'_> {
                     SExprKind::QualifiedIdent { raw, qualified }
                 }
             },
-            other => SExprKind::Const(other.to_val(self.heap).map_err(|_| {
+            other => SExprKind::Const(other.into_val(self.heap).map_err(|_| {
                 std::hint::cold_path();
                 AstBuilderError {
                     kind: AstBuilderErrorKind::HeapOverflow,

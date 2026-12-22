@@ -12,14 +12,14 @@ use crate::{
 
 /// A variable captured from an enclosing lexical scope by a lambda.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Capture {
-    pub name: Symbol,
-    pub source: UpvalueSource,
+struct Capture {
+    name: Symbol,
+    source: UpvalueSource,
 }
 
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
-pub enum CompilerError {
+pub(crate) enum CompilerError {
     ModuleNotFound(ModuleSource),
     ImportNotFound {
         module: ModuleSource,
@@ -33,6 +33,7 @@ pub enum CompilerError {
         new: ModuleSource,
     },
     HeapOverflow,
+    #[allow(dead_code)]
     NotImplemented(&'static str),
 }
 
@@ -123,7 +124,7 @@ impl FunctionScope {
     }
 }
 
-pub struct Compiler<'a> {
+pub(crate) struct Compiler<'a> {
     module_source: ModuleSource,
     module_handle: Handle<Module>,
     heap: &'a mut Heap,
@@ -132,7 +133,7 @@ pub struct Compiler<'a> {
 }
 
 impl<'a> Compiler<'a> {
-    pub fn new(
+    pub(crate) fn new(
         module_source: ModuleSource,
         heap: &'a mut Heap,
         parameters: Vec<Symbol>,
@@ -147,7 +148,7 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    pub fn for_module(module: ModuleSource, heap: &'a mut Heap) -> Compiler<'a> {
+    pub(crate) fn for_module(module: ModuleSource, heap: &'a mut Heap) -> Compiler<'a> {
         Self::new(module, heap, Vec::new())
     }
 
@@ -176,12 +177,12 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
-    pub fn compile(mut self, ast: &Ast) -> Result<BytecodeFunction, CompilerError> {
+    pub(crate) fn compile(mut self, ast: &Ast) -> Result<BytecodeFunction, CompilerError> {
         self.compile_root(ast, true)?;
         Ok(self.into_bytecode())
     }
 
-    pub fn compile_module(mut self, ast: &Ast) -> Result<BytecodeFunction, CompilerError> {
+    pub(crate) fn compile_module(mut self, ast: &Ast) -> Result<BytecodeFunction, CompilerError> {
         match &self.module_source {
             ModuleSource::File(_) => {
                 self.compile_root(ast, false)?;

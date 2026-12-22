@@ -5,27 +5,27 @@ use crate::{
     val::{Val, function::NativeFunction},
 };
 
-pub static VEC_FN: NativeFunction = NativeFunction::new(
+pub(super) static VEC_FN: NativeFunction = NativeFunction::new(
     "vec",
     vec_fn,
     "(vec val ...)\nCreate a new vec containing the given arguments.",
 );
-pub static PUSH_FN: NativeFunction = NativeFunction::new(
+pub(super) static PUSH_FN: NativeFunction = NativeFunction::new(
     "push!",
     push_fn,
     "(push! vec val ...)\nAppend one or more values to a vec in place and return the vec.",
 );
-pub static POP_FN: NativeFunction = NativeFunction::new(
+pub(super) static POP_FN: NativeFunction = NativeFunction::new(
     "pop!",
     pop_fn,
     "(pop! vec)\nRemove and return the last element of a vec, or nil if it is empty.",
 );
-pub static SET_FN: NativeFunction = NativeFunction::new(
+pub(super) static SET_FN: NativeFunction = NativeFunction::new(
     "set!",
     set_fn,
     "(set! vec index val)\nReplace the element at the 0-based index of a vec in place and return the vec.",
 );
-pub static CLEAR_FN: NativeFunction = NativeFunction::new(
+pub(super) static CLEAR_FN: NativeFunction = NativeFunction::new(
     "clear!",
     clear_fn,
     "(clear! vec)\nRemove all elements from a vec in place and return the vec.",
@@ -33,7 +33,7 @@ pub static CLEAR_FN: NativeFunction = NativeFunction::new(
 
 pub(crate) const BUILTINS: &[&NativeFunction] = &[&PUSH_FN, &POP_FN, &SET_FN, &CLEAR_FN];
 
-pub fn register(heap: &mut Heap) -> Module {
+pub(crate) fn register(heap: &mut Heap) -> Module {
     register_module(ModuleSource::VEC, BUILTINS, heap)
 }
 

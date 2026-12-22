@@ -7,7 +7,7 @@ use std::{
 
 use clap::Parser;
 use rustyline::{DefaultEditor, error::ReadlineError};
-use takolisp_vm::{Vm, val::Val};
+use takolisp_vm::{Val, Vm};
 
 const PROMPT: &str = "λ ";
 const ERROR_PREFIX_COLOR: &str = "\x1b[1;31merror:\x1b[0m";

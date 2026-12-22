@@ -2,11 +2,11 @@ use std::collections::HashSet;
 
 use smol_str::SmolStr;
 
-pub mod custom;
-pub mod function;
-pub mod symbol;
+pub(crate) mod custom;
+pub(crate) mod function;
+pub(crate) mod symbol;
 
-pub use custom::CustomVal;
+pub use custom::{Custom, CustomVal};
 use function::{BytecodeFunction, NativeFunction};
 pub use symbol::{Symbol, SymbolTable};
 

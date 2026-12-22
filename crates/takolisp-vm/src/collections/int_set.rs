@@ -3,7 +3,7 @@ use std::fmt;
 /// Error returned by [`IntSet::insert`] when a value is at or above the set's
 /// capacity.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct OutOfBounds;
+pub(crate) struct OutOfBounds;
 
 impl fmt::Display for OutOfBounds {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -20,7 +20,7 @@ impl std::error::Error for OutOfBounds {}
 /// tests, insertions, bit counting (`popcnt`), and bulk clearing process 64
 /// values per machine word.
 #[derive(Clone, Default)]
-pub struct IntSet {
+pub(crate) struct IntSet {
     words: Box<[u64]>,
 }
 
@@ -29,7 +29,7 @@ impl IntSet {
     ///
     /// Actual capacity is rounded up to a multiple of 64 (and capped at the
     /// full `u32` range). Passing `0` does not allocate.
-    pub fn with_capacity(capacity: usize) -> Self {
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
         const MAX_WORDS: usize = ((u32::MAX as u64 + 1) / u64::BITS as u64) as usize;
         let num_words = capacity.div_ceil(u64::BITS as usize).min(MAX_WORDS);
         Self {
@@ -41,7 +41,7 @@ impl IntSet {
     /// a multiple of 64, and at least the `capacity` passed to
     /// [`IntSet::with_capacity`]).
     #[inline]
-    pub fn capacity(&self) -> usize {
+    pub(crate) fn capacity(&self) -> usize {
         self.words.len().saturating_mul(u64::BITS as usize)
     }
 
@@ -50,7 +50,7 @@ impl IntSet {
     /// Returns `Ok(true)` if `value` was newly inserted, `Ok(false)` if it was
     /// already present, or `Err(OutOfBounds)` if `value >= self.capacity()`.
     #[inline]
-    pub fn insert(&mut self, value: u32) -> Result<bool, OutOfBounds> {
+    pub(crate) fn insert(&mut self, value: u32) -> Result<bool, OutOfBounds> {
         let Some(word) = self.words.get_mut((value / u64::BITS) as usize) else {
             std::hint::cold_path();
             return Err(OutOfBounds);
@@ -63,7 +63,7 @@ impl IntSet {
 
     /// Returns `true` if `value` is present in the set.
     #[inline]
-    pub fn contains(&self, value: u32) -> bool {
+    pub(crate) fn contains(&self, value: u32) -> bool {
         let Some(&word) = self.words.get((value / u64::BITS) as usize) else {
             return false;
         };
@@ -74,7 +74,7 @@ impl IntSet {
     ///
     /// Returns `true` if `value` was previously present.
     #[inline]
-    pub fn remove(&mut self, value: u32) -> bool {
+    pub(crate) fn remove(&mut self, value: u32) -> bool {
         let (idx, mask) = (((value / u64::BITS) as usize), 1u64 << (value % u64::BITS));
         let Some(word) = self.words.get_mut(idx) else {
             std::hint::cold_path();
@@ -87,17 +87,17 @@ impl IntSet {
 
     /// Removes all values from the set without reallocating.
     #[inline]
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.words.fill(0);
     }
 
     /// Returns the number of values currently in the set.
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.words.iter().map(|w| w.count_ones() as usize).sum()
     }
 
     /// Returns `true` if the set contains no values.
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.words.iter().all(|&w| w == 0)
     }
 }
