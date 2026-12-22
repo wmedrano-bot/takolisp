@@ -323,9 +323,9 @@ impl VmErrorKind {
             },
             VmErrorKind::ImportNotFound { module, alias } => {
                 let symbols = vm.map(|v| &v.heap().symbols);
-                write!(f, "no import named {}`", s.yellow())?;
+                write!(f, "no import named {}", s.yellow())?;
                 fmt_symbol(f, *alias, symbols)?;
-                write!(f, "`{} in module {}", s.reset(), s.cyan())?;
+                write!(f, "{} in module {}", s.reset(), s.cyan())?;
                 module.fmt_with(f, symbols)?;
                 f.write_str(s.reset())
             }
@@ -337,9 +337,9 @@ impl VmErrorKind {
                 new,
             } => {
                 let symbols = vm.map(|v| &v.heap().symbols);
-                write!(f, "import alias {}`", s.yellow())?;
+                write!(f, "import alias {}", s.yellow())?;
                 fmt_symbol(f, *alias, symbols)?;
-                write!(f, "`{} is already bound to {}", s.reset(), s.cyan())?;
+                write!(f, "{} is already bound to {}", s.reset(), s.cyan())?;
                 existing.fmt_with(f, symbols)?;
                 write!(f, "{}, cannot rebind to {}", s.reset(), s.cyan())?;
                 new.fmt_with(f, symbols)?;
@@ -347,9 +347,9 @@ impl VmErrorKind {
             }
             VmErrorKind::SymbolNotFound { module, name } => {
                 let symbols = vm.map(|v| &v.heap().symbols);
-                write!(f, "symbol {}`", s.yellow())?;
+                write!(f, "symbol {}", s.yellow())?;
                 fmt_symbol(f, *name, symbols)?;
-                write!(f, "`{} not found in module {}", s.reset(), s.cyan())?;
+                write!(f, "{} not found in module {}", s.reset(), s.cyan())?;
                 module.fmt_with(f, symbols)?;
                 f.write_str(s.reset())
             }
@@ -772,7 +772,7 @@ mod tests {
         assert_eq!(
             err.formatted(&vm).to_string(),
             concat!(
-                "symbol `missing-very-long-symbol` not found in module user\n",
+                "symbol missing-very-long-symbol not found in module user\n",
                 "stack trace:\n",
                 "  0: #<fn very-long-caller-name> (user)\n",
                 "  1: #<fn> (user)",
@@ -797,7 +797,7 @@ mod tests {
             .eval_str("(define (boom) missing-symbol)\n(boom)")
             .unwrap_err();
         let colored_runtime = runtime_err.formatted(&vm).with_color(true).to_string();
-        assert!(colored_runtime.contains("\x1b[33m`missing-symbol`\x1b[0m"));
+        assert!(colored_runtime.contains("\x1b[33mmissing-symbol\x1b[0m"));
         assert!(colored_runtime.contains("\x1b[36muser\x1b[0m"));
         assert!(colored_runtime.contains("\x1b[2mstack trace:\x1b[0m"));
         assert!(colored_runtime.contains("\x1b[1m#<fn boom>\x1b[0m"));
