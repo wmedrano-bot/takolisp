@@ -2,9 +2,11 @@ use std::collections::HashSet;
 
 use smol_str::SmolStr;
 
+pub mod custom;
 pub mod function;
 pub mod symbol;
 
+pub use custom::CustomVal;
 use function::{BytecodeFunction, NativeFunction};
 pub use symbol::{Symbol, SymbolTable};
 
@@ -29,6 +31,7 @@ pub enum Val {
     NativeFunction(&'static NativeFunction),
     BytecodeFunction(Handle<BytecodeFunction>),
     ClosureFunction(Handle<ClosureFunction>),
+    Custom(Handle<CustomVal>),
 }
 
 /// A mutable cons cell holding `car` and `cdr` values.
@@ -72,12 +75,19 @@ impl Val {
             .try_fold(Val::Nil, |cdr, car| Val::pair(pairs, car, cdr))
     }
 
+    pub fn custom<T: custom::Custom>(
+        custom_vals: &mut Slab<CustomVal>,
+        value: T,
+    ) -> Result<Self, SlabOverflow> {
+        Ok(Val::Custom(custom_vals.insert(CustomVal::new(value))?))
+    }
+
     pub fn is_falsey(&self) -> bool {
         matches!(self, Val::Bool(false))
     }
 
     #[inline]
-    pub(crate) fn try_as_int(&self) -> Result<i64, VmErrorKind> {
+    pub fn try_as_int(&self) -> Result<i64, VmErrorKind> {
         match self {
             Val::Int(n) => Ok(*n),
             _ => {
@@ -91,7 +101,7 @@ impl Val {
     }
 
     #[inline]
-    pub(crate) fn try_as_smol_str<'a>(
+    pub fn try_as_smol_str<'a>(
         &self,
         strings: &'a Slab<SmolStr>,
     ) -> Result<&'a SmolStr, VmErrorKind> {
@@ -109,7 +119,7 @@ impl Val {
     }
 
     #[inline]
-    pub(crate) fn try_as_pair<'a>(&self, pairs: &'a Slab<Pair>) -> Result<&'a Pair, VmErrorKind> {
+    pub fn try_as_pair<'a>(&self, pairs: &'a Slab<Pair>) -> Result<&'a Pair, VmErrorKind> {
         match self {
             Val::Pair(handle) => Ok(pairs.get(*handle)?),
             _ => {
@@ -123,7 +133,7 @@ impl Val {
     }
 
     #[inline]
-    pub(crate) fn try_as_pair_mut<'a>(
+    pub fn try_as_pair_mut<'a>(
         &self,
         pairs: &'a mut Slab<Pair>,
     ) -> Result<&'a mut Pair, VmErrorKind> {
@@ -140,10 +150,7 @@ impl Val {
     }
 
     #[inline]
-    pub(crate) fn try_as_vec<'a>(
-        &self,
-        vecs: &'a Slab<Vec<Val>>,
-    ) -> Result<&'a Vec<Val>, VmErrorKind> {
+    pub fn try_as_vec<'a>(&self, vecs: &'a Slab<Vec<Val>>) -> Result<&'a Vec<Val>, VmErrorKind> {
         match self {
             Val::Vec(handle) => Ok(vecs.get(*handle)?),
             _ => {
@@ -157,7 +164,7 @@ impl Val {
     }
 
     #[inline]
-    pub(crate) fn try_as_symbol(&self) -> Result<Symbol, VmErrorKind> {
+    pub fn try_as_symbol(&self) -> Result<Symbol, VmErrorKind> {
         match self {
             Val::Symbol(sym) => Ok(*sym),
             _ => {
@@ -171,7 +178,7 @@ impl Val {
     }
 
     #[inline]
-    pub(crate) fn try_as_vec_mut<'a>(
+    pub fn try_as_vec_mut<'a>(
         &self,
         vecs: &'a mut Slab<Vec<Val>>,
     ) -> Result<&'a mut Vec<Val>, VmErrorKind> {
@@ -185,6 +192,42 @@ impl Val {
                 })
             }
         }
+    }
+
+    #[inline]
+    pub fn try_as_custom<'a, T: custom::Custom>(
+        &self,
+        custom_vals: &'a Slab<CustomVal>,
+    ) -> Result<&'a T, VmErrorKind> {
+        match self {
+            Val::Custom(handle) => custom_vals.get(*handle)?.get::<T>(),
+            _ => None,
+        }
+        .ok_or_else(|| {
+            std::hint::cold_path();
+            VmErrorKind::InvalidType {
+                expected: T::NAME,
+                actual: *self,
+            }
+        })
+    }
+
+    #[inline]
+    pub fn try_as_custom_mut<'a, T: custom::Custom>(
+        &self,
+        custom_vals: &'a mut Slab<CustomVal>,
+    ) -> Result<&'a mut T, VmErrorKind> {
+        match self {
+            Val::Custom(handle) => custom_vals.get_mut(*handle)?.get_mut::<T>(),
+            _ => None,
+        }
+        .ok_or_else(|| {
+            std::hint::cold_path();
+            VmErrorKind::InvalidType {
+                expected: T::NAME,
+                actual: *self,
+            }
+        })
     }
 
     pub fn formatted<'a>(&'a self, heap: &'a Heap) -> FormattedVal<'a> {
@@ -315,6 +358,10 @@ impl Val {
                 },
                 None => write!(f, "#<fn*#{}>", handle.index()),
             },
+            Val::Custom(handle) => match heap.and_then(|h| h.custom_vals.get(*handle).ok()) {
+                Some(custom) => std::fmt::Display::fmt(custom, f),
+                None => write!(f, "#<custom#{}>", handle.index()),
+            },
         }
     }
 
@@ -401,6 +448,10 @@ impl Val {
                 Ok(func) => f.debug_tuple("ClosureFunction").field(func).finish(),
                 Err(_) => f.debug_tuple("ClosureFunction").field(handle).finish(),
             },
+            Val::Custom(handle) => match heap.custom_vals.get(*handle) {
+                Ok(custom) => f.debug_tuple("Custom").field(custom).finish(),
+                Err(_) => f.debug_tuple("Custom").field(handle).finish(),
+            },
         }
     }
 }
@@ -464,6 +515,12 @@ mod tests {
         let empty_str = heap.strings.insert(SmolStr::default()).unwrap();
         let pair = Val::pair(&mut heap.pairs, Val::Bool(false), Val::Nil).unwrap();
         let empty_vec = Val::Vec(heap.vecs.insert(vec![]).unwrap());
+        #[derive(Debug)]
+        struct Token;
+        impl custom::Custom for Token {
+            const NAME: &'static str = "token";
+        }
+        let custom = Val::Custom(heap.custom_vals.insert(CustomVal::new(Token)).unwrap());
         assert!(!Val::Bool(true).is_falsey());
         assert!(!Val::Nil.is_falsey());
         assert!(!Val::Int(0).is_falsey());
@@ -472,6 +529,7 @@ mod tests {
         assert!(!Val::Symbol(symbol!("false")).is_falsey());
         assert!(!pair.is_falsey());
         assert!(!empty_vec.is_falsey());
+        assert!(!custom.is_falsey());
     }
 
     #[test]
@@ -792,6 +850,121 @@ mod tests {
         assert_eq!(
             format!("{:?}", Val::EmptyString.formatted(&heap)),
             "EmptyString"
+        );
+    }
+
+    #[test]
+    fn custom_val_displays_using_stored_display_and_debug() {
+        #[derive(Debug)]
+        struct Widget;
+        impl custom::Custom for Widget {
+            const NAME: &'static str = "widget";
+        }
+
+        let mut heap = Heap::default();
+        let handle = heap.custom_vals.insert(CustomVal::new(Widget)).unwrap();
+        let val = Val::Custom(handle);
+        assert_eq!(val.formatted(&heap).to_string(), "#<custom widget>");
+        assert_eq!(
+            format!("{:?}", val.formatted(&heap)),
+            "Custom(CustomVal(Widget))"
+        );
+    }
+
+    #[test]
+    fn invalid_custom_handle_displays_without_panicking() {
+        #[derive(Debug)]
+        struct Widget;
+        impl custom::Custom for Widget {
+            const NAME: &'static str = "widget";
+        }
+
+        let mut other = Heap::default();
+        let foreign = Val::Custom(other.custom_vals.insert(CustomVal::new(Widget)).unwrap());
+        let empty_heap = Heap::default();
+        assert_eq!(foreign.formatted(&empty_heap).to_string(), "#<custom#0>");
+    }
+
+    #[test]
+    fn try_as_custom_returns_matching_type_and_errors_on_mismatch() {
+        #[derive(Debug, PartialEq)]
+        struct Foo(i32);
+        impl custom::Custom for Foo {
+            const NAME: &'static str = "foo";
+        }
+
+        #[derive(Debug, PartialEq)]
+        struct Bar;
+        impl custom::Custom for Bar {
+            const NAME: &'static str = "bar";
+        }
+
+        let mut heap = Heap::default();
+        let foo = Val::custom(&mut heap.custom_vals, Foo(42)).unwrap();
+
+        assert_eq!(foo.try_as_custom::<Foo>(&heap.custom_vals), Ok(&Foo(42)));
+        assert_eq!(
+            foo.try_as_custom::<Bar>(&heap.custom_vals),
+            Err(VmErrorKind::InvalidType {
+                expected: "bar",
+                actual: foo,
+            })
+        );
+        assert_eq!(
+            Val::Int(1).try_as_custom::<Foo>(&heap.custom_vals),
+            Err(VmErrorKind::InvalidType {
+                expected: "foo",
+                actual: Val::Int(1),
+            })
+        );
+
+        let empty_heap = Heap::default();
+        assert_eq!(
+            foo.try_as_custom::<Foo>(&empty_heap.custom_vals),
+            Err(VmErrorKind::InvalidHandle)
+        );
+    }
+
+    #[test]
+    fn try_as_custom_mut_updates_matching_type_and_errors_on_mismatch() {
+        #[derive(Debug, PartialEq)]
+        struct Foo(i32);
+        impl custom::Custom for Foo {
+            const NAME: &'static str = "foo";
+        }
+
+        #[derive(Debug, PartialEq)]
+        struct Bar;
+        impl custom::Custom for Bar {
+            const NAME: &'static str = "bar";
+        }
+
+        let mut heap = Heap::default();
+        let foo = Val::custom(&mut heap.custom_vals, Foo(1)).unwrap();
+
+        foo.try_as_custom_mut::<Foo>(&mut heap.custom_vals)
+            .unwrap()
+            .0 = 99;
+        assert_eq!(foo.try_as_custom::<Foo>(&heap.custom_vals), Ok(&Foo(99)));
+        assert_eq!(
+            foo.try_as_custom_mut::<Bar>(&mut heap.custom_vals),
+            Err(VmErrorKind::InvalidType {
+                expected: "bar",
+                actual: foo,
+            })
+        );
+        assert_eq!(
+            Val::Int(1).try_as_custom_mut::<Foo>(&mut heap.custom_vals),
+            Err(VmErrorKind::InvalidType {
+                expected: "foo",
+                actual: Val::Int(1),
+            })
+        );
+
+        let mut empty_heap = Heap::default();
+        assert_eq!(
+            foo.try_as_custom_mut::<Foo>(&mut empty_heap.custom_vals),
+            Err(VmErrorKind::InvalidHandle)
         );
     }
 }

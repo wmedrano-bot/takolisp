@@ -8,7 +8,7 @@ use crate::{
     heap::Heap,
     upvalue::Upvalue,
     val::{
-        Pair, Val,
+        CustomVal, Pair, Val,
         function::{BytecodeFunction, ClosureFunction, Instruction},
     },
 };
@@ -64,6 +64,9 @@ impl<'a> GarbageCollector<'a> {
             .closure_functions
             .retain(|handle| self.state.closure_functions.is_marked(handle));
         self.heap
+            .custom_vals
+            .retain(|handle| self.state.custom_vals.is_marked(handle));
+        self.heap
             .upvalues
             .retain(|handle| self.state.upvalues.is_marked(handle));
     }
@@ -75,6 +78,7 @@ struct MarkState {
     vecs: SlabMarker<Vec<Val>>,
     bytecode_functions: SlabMarker<BytecodeFunction>,
     closure_functions: SlabMarker<ClosureFunction>,
+    custom_vals: SlabMarker<CustomVal>,
     upvalues: SlabMarker<Upvalue>,
     work_list: Vec<WorkItem>,
 }
@@ -95,6 +99,7 @@ impl MarkState {
             vecs: SlabMarker::new(&heap.vecs),
             bytecode_functions: SlabMarker::new(&heap.bytecode_functions),
             closure_functions: SlabMarker::new(&heap.closure_functions),
+            custom_vals: SlabMarker::new(&heap.custom_vals),
             upvalues: SlabMarker::new(&heap.upvalues),
             work_list: Vec::new(),
         }
@@ -124,6 +129,9 @@ impl MarkState {
                 {
                     self.work_list.push(WorkItem::ClosureFunction(handle));
                 }
+            }
+            Val::Custom(handle) => {
+                self.custom_vals.mark(&heap.custom_vals, handle);
             }
             // Non garbage collected values.
             Val::Nil
@@ -940,5 +948,24 @@ mod tests {
         );
         assert!(vm.heap.bytecode_functions.get(shared_bc).is_ok());
         assert_eq!(vm.heap.strings.get(dead), Err(InvalidHandle));
+    }
+
+    #[test]
+    fn custom_vals_are_kept_when_reachable_and_swept_when_unreachable() {
+        #[derive(Debug)]
+        struct Token;
+        impl crate::val::custom::Custom for Token {
+            const NAME: &'static str = "token";
+        }
+
+        let mut vm = Vm::default();
+        let live = vm.heap.custom_vals.insert(CustomVal::new(Token)).unwrap();
+        let dead = vm.heap.custom_vals.insert(CustomVal::new(Token)).unwrap();
+        vm.stack.push(Val::Custom(live));
+
+        GarbageCollector::new(&mut vm).sweep();
+
+        assert!(vm.heap.custom_vals.get(live).is_ok());
+        assert!(vm.heap.custom_vals.get(dead).is_err());
     }
 }

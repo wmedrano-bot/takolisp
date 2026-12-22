@@ -138,7 +138,7 @@ fn is_fn_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     )))
 }
 
-fn type_of_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
+fn type_of_fn(heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
     let [val] = exact_args::<1>(args)?;
     let sym = match val {
         Val::Nil => Symbol::NIL,
@@ -151,6 +151,10 @@ fn type_of_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
         Val::Pair(_) => Symbol::PAIR,
         Val::Vec(_) => Symbol::VEC,
         Val::NativeFunction(_) | Val::BytecodeFunction(_) | Val::ClosureFunction(_) => Symbol::FN,
+        Val::Custom(handle) => {
+            let name = heap.custom_vals.get(*handle)?.name();
+            heap.symbols.intern(name)
+        }
     };
     Ok(Val::Symbol(sym))
 }

@@ -352,6 +352,14 @@ fn vals_equal_atom(heap: &Heap, lhs: &Val, rhs: &Val) -> Result<bool, VmErrorKin
             heap.closure_functions.get(*b)?;
             Ok(false)
         }
+        (Val::Custom(a), Val::Custom(b)) => {
+            heap.custom_vals.get(*a)?;
+            if a == b {
+                return Ok(true);
+            }
+            heap.custom_vals.get(*b)?;
+            Ok(false)
+        }
         _ => Ok(lhs == rhs),
     }
 }
@@ -463,6 +471,7 @@ fn eq_fn(_heap: &mut Heap, args: &[Val]) -> Result<Val, VmErrorKind> {
         (Val::NativeFunction(a), Val::NativeFunction(b)) => std::ptr::eq(*a, *b),
         (Val::BytecodeFunction(a), Val::BytecodeFunction(b)) => a == b,
         (Val::ClosureFunction(a), Val::ClosureFunction(b)) => a == b,
+        (Val::Custom(a), Val::Custom(b)) => a == b,
         _ => false,
     };
     Ok(Val::Bool(same))
